@@ -208,8 +208,10 @@ export const ChatInterface = () => {
       try {
         if (selectedProvider === "ollama") {
           const response = await fetch("http://localhost:11434/api/tags");
-          const data = await response.json();
-          const modelNames = data.models?.map((m: any) => m.name) || [];
+          const data = await response.json() as {
+            models?: Array<{ name: string }>;
+          };
+          const modelNames = data.models?.map((model) => model.name) || [];
           setAvailableModels(modelNames);
 
           setProviders((prev) =>
