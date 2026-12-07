@@ -314,13 +314,9 @@ export const ChatInterface = () => {
 
     const currentIsPrivate = isPrivate; // Capture the state before potential early exit
 
-    // === MCP integration ===
-    // MCP (Model Context Protocol) routing decision logic:
-    // The messageRouter.handleMessage() function analyzes the user's input using keyword matching
-    // to determine if this is a request that should be handled by MCP tools instead of AI models.
-    // For example, "What day is it?" matches date/time keywords and gets routed to the MCP day-server
-    // via WebSocket, while "Write me a poem" has no MCP tool matches and goes to AI providers.
-
+    // Route eligible date/time questions through Devo's native MCP tool.
+    // The tool result becomes context for the normal model request below; the
+    // model remains responsible for composing the user-facing response.
     console.log(
       "🔍 About to call messageRouter.handleMessage() with:",
       input.trim(),
@@ -328,54 +324,6 @@ export const ChatInterface = () => {
 
     const mcpResult = await messageRouter.handleMessage(input.trim());
     console.log("🔍 messageRouter returned:", mcpResult);
-    if (mcpResult) {
-      // Ensure we have an active conversation (if NOT private)
-      if (!currentIsPrivate) {
-        if (!conversationState.currentConversation) {
-          if (conversationState.createConversation) {
-            await conversationState.createConversation(
-              selectedProvider,
-              selectedModel,
-            );
-          }
-        }
-      }
-      // First add the user message
-      const userMessage: Message = {
-        id: `msg_${Date.now()}`,
-        role: "user",
-        content: input.trim(),
-        timestamp: new Date(),
-        provider: selectedProvider,
-        isPrivate: currentIsPrivate,
-      };
-
-      setMessages((prev) => [...prev, userMessage]);
-
-      if (!currentIsPrivate && conversationState.addMessage) {
-        await conversationState.addMessage(userMessage);
-      }
-
-      // MCP tool successfully handled the request and returned a direct answer
-      // (e.g., day-server returned "Friday, November 22, 2024")
-      // Display this result immediately without involving any AI processing
-      const mcpAssistantMessage: Message = {
-        id: `msg_${Date.now() + 1}`,
-        role: "assistant",
-        content: mcpResult,
-        timestamp: new Date(),
-        provider: "MCP",
-      };
-
-      setMessages((prev) => [...prev, mcpAssistantMessage]);
-
-      // Persist the MCP response to conversation history for future reference
-      if (conversationState.addMessage) {
-        await conversationState.addMessage(mcpAssistantMessage);
-      }
-      return; // Exit early - MCP provided the answer, no need for AI processing
-    }
-    // === End MCP integration ===
 
     const userMessage: Message = {
       id: `msg_${Date.now()}`,
@@ -538,6 +486,23 @@ export const ChatInterface = () => {
         console.log("🔍 messagesToSend:", messagesToSend);
       }
       // === End RAG integration ===
+
+      // Keep the user's original message intact in the UI and chat history.
+      // Add the MCP result only to the model request so the selected model can
+      // turn structured tool output into a natural-language answer.
+      if (mcpResult) {
+        const currentUserIndex = messagesToSend.map((message) => message.role).lastIndexOf("user");
+        if (currentUserIndex >= 0) {
+          messagesToSend[currentUserIndex] = {
+            ...messagesToSend[currentUserIndex],
+            content:
+              messagesToSend[currentUserIndex].content +
+              "\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\n" +
+              mcpResult +
+              "\n\nAnswer the user's original question naturally using this result. Do not return the raw JSON unless the user asks for it.",
+          };
+        }
+      }
 
       // Send the message to the LLM using existing ApiService
       console.log("🔍 Sending to LLM:", {
