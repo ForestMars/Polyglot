@@ -315,6 +315,7 @@ getToolsAsSystemPrompt(): string {
       const response = await client.listTools();
       const serverTools: McpTool[] = response.tools.map((tool) => ({
         ...tool,
+        description: tool.description ?? "",
         server: server.name,
         // Keep MCP 2.0 inputSchema intact; do not reduce it to a parameter-name list.
         inputSchema: tool.inputSchema as Record<string, unknown>,
@@ -464,7 +465,8 @@ getToolsAsSystemPrompt(): string {
       .filter((item: any) => item?.type === "text" && typeof item.text === "string")
       .map((item: any) => item.text)
       .join("\\n");
-    return text || null;
+    if (text) return text;
+    return result.structuredContent ? JSON.stringify(result.structuredContent) : null;
   }
 
   getAvailableTools(): McpTool[] {
