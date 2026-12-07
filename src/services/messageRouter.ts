@@ -62,15 +62,15 @@ export class MessageRouter {
           .slice(lastUserIndex + 1)
           .filter((turn) => turn.role === "assistant")
           .map((turn) => turn.content.toLowerCase())
-          .join("\\n");
+          .join("\n");
         const establishedGitHubIssueContext =
-          /\\bissues?\\b/.test(previousUserText) &&
-          (/\\bgithub\\b/.test(previousUserText) ||
-            /\\bgithub\\b/.test(followingAssistantText));
+          /\bissues?\b/.test(previousUserText) &&
+          (/\bgithub\b/.test(previousUserText) ||
+            /\bgithub\b/.test(followingAssistantText));
 
         if (establishedGitHubIssueContext) {
           const priorStateText = previousUserText + " " + followingAssistantText;
-          const state = /\\bclosed\\b/.test(priorStateText) ? "closed" : "open";
+          const state = /\bclosed\b/.test(priorStateText) ? "closed" : "open";
           return {
             useMCP: true,
             toolName: "github.search_issues",
