@@ -510,15 +510,21 @@ export const ChatInterface = () => {
         .join("\n");
 
       if (selectedProvider === "ollama" && toolRoute.useMCP && toolRoute.toolName) {
-        const lastUserIndex = messagesToSend.map((message) => message.role).lastIndexOf("user");
-        if (lastUserIndex >= 0) {
-          messagesToSend.splice(lastUserIndex, 0, {
-            role: "system",
-            content:
-              `The deterministic request router identified ${toolRoute.toolName} as the relevant function. ` +
-              `Suggested arguments from the request context: ${JSON.stringify(toolRoute.arguments ?? {})}. ` +
-              "Use the matching native function tool when it fits the user's request; the tool result is authoritative.",
-          });
+        const candidateHint =
+          `The deterministic request router identified ${toolRoute.toolName} as the relevant function. ` +
+          `Suggested arguments from the request context: ${JSON.stringify(toolRoute.arguments ?? {})}. ` +
+          "Use the matching native function tool when it fits the user's request; the tool result is authoritative.";
+        const firstSystemIndex = messagesToSend.findIndex(
+          (message) => message.role === "system",
+        );
+
+        if (firstSystemIndex >= 0) {
+          messagesToSend[firstSystemIndex] = {
+            ...messagesToSend[firstSystemIndex],
+            content: `${messagesToSend[firstSystemIndex].content}\n\n${candidateHint}`,
+          };
+        } else {
+          messagesToSend.unshift({ role: "system", content: candidateHint });
         }
       }
 
