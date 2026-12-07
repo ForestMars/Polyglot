@@ -1,11 +1,30 @@
+export interface OllamaToolCall {
+  function: {
+    name: string;
+    arguments: Record<string, unknown>;
+  };
+}
+
+export interface OllamaTool {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
 export interface OllamaMessage {
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant" | "system" | "tool";
   content: string;
+  tool_calls?: OllamaToolCall[];
+  tool_name?: string;
 }
 
 export interface OllamaRequest {
   model: string;
   messages: OllamaMessage[];
+  tools?: OllamaTool[];
   stream?: boolean;
   options?: {
     temperature?: number;
@@ -19,10 +38,7 @@ export interface OllamaRequest {
 export interface OllamaResponse {
   model: string;
   created_at: string;
-  message: {
-    role: string;
-    content: string;
-  };
+  message: OllamaMessage;
   done: boolean;
   total_duration?: number; // Total time in nanoseconds
   load_duration?: number; // Model loading time
