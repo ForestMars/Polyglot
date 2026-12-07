@@ -162,6 +162,22 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     expect(tools.some((tool) => tool.function.name.includes("create_issue"))).toBe(false);
   });
 
+  it("uses deterministic candidates ahead of semantic ranking", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const tools = await mcpService.getModelToolsForMessage(
+      "What day is it?",
+      "http://localhost:11434",
+      5,
+      ["github.search_issues"],
+    );
+
+    expect(tools.map((tool) => tool.function.name)).toEqual([
+      "mcp_devo_toolserver_github_search_issues",
+    ]);
+  });
+
   it("preserves structured issue records instead of returning only the text summary", async () => {
     const { mcpService } = await import("@/services/mcpService");
     await mcpService.initialize();
