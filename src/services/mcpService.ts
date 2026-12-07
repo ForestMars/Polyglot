@@ -144,10 +144,10 @@ class McpService {
       }
     } catch (err) {
       console.warn('⚠️ Could not load /config/mcp.json; attempting fallback to sync server...', err);
-      // Try sync server fallback if initial fetch errored
-  const syncEndpoint = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SYNC_SERVER_URL) || 'http://localhost:4002';
+      // Try the same sync-server fallback if the primary config fetch failed.
       try {
-        const resp2 = await fetch(`${syncEndpoint.replace(/\/$/, '')}/config/mcp.json`);
+        const fallbackUrl = `${syncEndpoint.replace(/\/$/, "")}/config/mcp.json`;
+        const resp2 = await fetch(fallbackUrl);
         if (resp2.ok) {
           this.servers = parseMcpServers(await resp2.json());
           console.log("📥 Loaded MCP config from sync server:", this.servers.map((server) => server.name));
