@@ -16,15 +16,84 @@ interface McpTool {
   server: string;
   /** MCP 2.0 tool metadata, including the complete JSON Schema. */
   inputSchema?: Record<string, unknown>;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+  };
 }
 
-interface ToolExecutionResult {
-  executed: boolean;
-  originalContent: string;
-  // Raw outcome of the call, for the caller to feed back to the model.
-  toolName?: string;
-  toolResultMessage?: string;
-  error?: string;
+export interface OllamaFunctionTool {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+interface ToolDocument {
+  tool: McpTool;
+  functionName: string;
+  text: string;
+}
+
+interface PolyglotImportMeta extends ImportMeta {
+  readonly env: {
+    MODE?: string;
+    VITE_SYNC_SERVER_URL?: string;
+  };
+}
+
+interface LegacyRpcMessage {
+  id?: number;
+  result?: {
+    tools?: unknown;
+  };
+  error?: {
+    message?: string;
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseMcpServers(payload: unknown): McpServer[] {
+  if (!isRecord(payload) || !Array.isArray(payload.servers)) return [];
+
+  return payload.servers.filter((server): server is McpServer => {
+    if (!isRecord(server)) return false;
+    return typeof server.name === "string" &&
+      typeof server.description === "string" &&
+      typeof server.url === "string" &&
+      (server.transport === undefined ||
+        server.transport === "streamable-http" ||
+        server.transport === "websocket");
+  });
+}
+
+function legacyMessageTools(value: unknown, serverName: string): McpTool[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.filter(isRecord).filter(
+    (tool) => typeof tool.name === "string",
+  ).map((tool) => ({
+    name: tool.name as string,
+    description: typeof tool.description === "string" ? tool.description : "",
+    server: serverName,
+    inputSchema: isRecord(tool.inputSchema) ? tool.inputSchema : undefined,
+    annotations: isRecord(tool.annotations)
+      ? {
+          readOnlyHint: typeof tool.annotations.readOnlyHint === "boolean"
+            ? tool.annotations.readOnlyHint : undefined,
+          destructiveHint: typeof tool.annotations.destructiveHint === "boolean"
+            ? tool.annotations.destructiveHint : undefined,
+          idempotentHint: typeof tool.annotations.idempotentHint === "boolean"
+            ? tool.annotations.idempotentHint : undefined,
+        }
+      : undefined,
+  }));
 }
 
 class McpService {
@@ -32,8 +101,8 @@ class McpService {
   // WebSocket remains supported for existing deployments until the next tagged release.
   private connections: Map<string, WebSocket | Client> = new Map();
   private tools: McpTool[] = [];
-  private cachedSystemPrompt: string = '';
-  private pendingToolDiscovery: Map<string, { resolve: () => void; reject: (error: any) => void }> = new Map();
+  private embeddingCache = new Map<string, Promise<number[][]>>();
+  private pendingToolDiscovery: Map<string, { resolve: () => void; reject: (error: unknown) => void }> = new Map();
   // Ready promise resolves when initialize() completes (successful or not)
   public ready: Promise<void>;
   private _resolveReady: (() => void) | null = null;
@@ -45,6 +114,9 @@ class McpService {
   async initialize() {
     console.log('🔌 Initializing MCP service...');
 
+    const runtimeEnv = (import.meta as PolyglotImportMeta).env;
+    const syncEndpoint = runtimeEnv.VITE_SYNC_SERVER_URL || "http://localhost:4002";
+
     // Load servers from /config/mcp.json (served by the app). Do not hardcode local servers here.
     try {
       console.log('🌐 Attempting to fetch /config/mcp.json...');
@@ -52,13 +124,12 @@ class McpService {
       if (!resp.ok) {
         console.warn(`⚠️ /config/mcp.json returned HTTP ${resp.status}; attempting fallback to sync server...`);
         // Try fallback to sync server which may be serving the config
-  const syncEndpoint = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SYNC_SERVER_URL) || 'http://localhost:4002';
+        const fallbackUrl = `${syncEndpoint.replace(/\/$/, "")}/config/mcp.json`;
         try {
-          const resp2 = await fetch(`${syncEndpoint.replace(/\/$/, '')}/config/mcp.json`);
+          const resp2 = await fetch(fallbackUrl);
           if (resp2.ok) {
-            const cfg2 = await resp2.json();
-            this.servers = Array.isArray(cfg2?.servers) ? cfg2.servers : [];
-            console.log(`📥 Loaded MCP config from sync server:`, this.servers.map((s: any) => s.name));
+            this.servers = parseMcpServers(await resp2.json());
+            console.log("📥 Loaded MCP config from sync server:", this.servers.map((server) => server.name));
           } else {
             console.warn('⚠️ Sync server did not serve config; no MCP servers will be configured.');
             this.servers = [];
@@ -68,20 +139,18 @@ class McpService {
           this.servers = [];
         }
       } else {
-        const config = await resp.json();
-        this.servers = Array.isArray(config?.servers) ? config.servers : [];
-        console.log(`📥 Loaded MCP config from /config/mcp.json:`, this.servers.map((s: any) => s.name));
+        this.servers = parseMcpServers(await resp.json());
+        console.log("📥 Loaded MCP config from /config/mcp.json:", this.servers.map((server) => server.name));
       }
     } catch (err) {
       console.warn('⚠️ Could not load /config/mcp.json; attempting fallback to sync server...', err);
-      // Try sync server fallback if initial fetch errored
-  const syncEndpoint = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SYNC_SERVER_URL) || 'http://localhost:4002';
+      // Try the same sync-server fallback if the primary config fetch failed.
       try {
-        const resp2 = await fetch(`${syncEndpoint.replace(/\/$/, '')}/config/mcp.json`);
+        const fallbackUrl = `${syncEndpoint.replace(/\/$/, "")}/config/mcp.json`;
+        const resp2 = await fetch(fallbackUrl);
         if (resp2.ok) {
-          const cfg2 = await resp2.json();
-          this.servers = Array.isArray(cfg2?.servers) ? cfg2.servers : [];
-          console.log(`📥 Loaded MCP config from sync server:`, this.servers.map((s: any) => s.name));
+          this.servers = parseMcpServers(await resp2.json());
+          console.log("📥 Loaded MCP config from sync server:", this.servers.map((server) => server.name));
         } else {
           console.warn('⚠️ Sync server did not serve config; no MCP servers will be configured.');
           this.servers = [];
@@ -109,194 +178,211 @@ class McpService {
 
     console.log(`🛠️ MCP initialization complete. Total tools available: ${this.tools.length}`);
 
-    // Cache a plain-text system prompt containing discovered tools for reuse by the app.
-    try {
-      this.cachedSystemPrompt = this.getToolsAsSystemPrompt();
-    } catch (err) {
-      console.warn('⚠️ Failed to build cached system prompt:', err);
-      this.cachedSystemPrompt = '';
-    }
+    // Tool metadata remains in the client-side registry. It is retrieved per
+    // request and never serialized wholesale into the model's system prompt.
+    this.embeddingCache.clear();
 
-    // For testing/dev: if we discovered tools, optionally send the cached system-prompt injection text to the local sync server.
-    // This behavior is gated by the VITE_ALLOW_MCP_INJECT build-time flag to avoid accidental repo writes in production.
-    try {
-      const injectText = this.cachedSystemPrompt;
-      const allowInject = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_ALLOW_MCP_INJECT === 'true')
-        || (typeof window !== 'undefined' && (window as any).ALLOW_MCP_INJECT === true);
-
-      if (injectText && injectText.length > 0 && allowInject) {
-        // POST to the local sync server which exposes a write endpoint for dev
-        const syncEndpoint = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SYNC_SERVER_URL) || (typeof window !== 'undefined' && (window as any).VITE_SYNC_SERVER_URL) || 'http://localhost:4002';
-        const url = `${syncEndpoint.replace(/\/$/, '')}/mcp/inject`;
-        console.log('📤 (dev-only) Sending MCP inject text to', url);
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ inject: injectText })
-        });
-        if (!resp.ok) {
-          console.warn('⚠️ MCP inject POST returned', resp.status, await resp.text().catch(() => ''));
-        } else {
-          console.log('📥 MCP inject written to server (dev-only)');
-        }
-      }
-    } catch (err) {
-      console.warn('⚠️ Failed to write MCP inject to server (dev-only):', err);
-    }
-
-    // Mark ready regardless of success so callers won't wait indefinitely. Resolve AFTER cached prompt (and optional dev write)
-    try { this._resolveReady?.(); } catch {};
+    this._resolveReady?.();
   }
 
   /**
-   * Detects a tool_code block in model output and executes it.
-   * Returns the raw outcome in `toolResultMessage`. The caller appends that to the
-   * conversation and asks the model for its reply, so the model writes the confirmation.
+   * Return the complete tool catalog only to local application code. Models
+   * receive a small, request-specific set of native function definitions.
    */
-  async detectAndExecuteTool(content: string): Promise<ToolExecutionResult> {
-    // MCP 2.0 generic tool invocation. Tool names remain dotted and schemas are
-    // supplied to the model in getToolsAsSystemPrompt().
-    const genericBlock = content.match(/```tool_code\s*\n([\s\S]*?)\n```/);
-    if (genericBlock) {
-      try {
-        const request = JSON.parse(genericBlock[1]);
-        if (request && typeof request.tool === "string" && typeof request.server === "string" &&
-            request.arguments && typeof request.arguments === "object" && !Array.isArray(request.arguments)) {
-          const registered = this.tools.find((tool) => tool.name === request.tool && tool.server === request.server);
-          if (!registered) throw new Error('Tool "' + request.tool + '" is not registered on server "' + request.server + '"');
-          const result = await this.callTool(registered.name, registered.server, request.arguments as Record<string, unknown>);
-          return {
-            executed: true,
-            originalContent: content,
-            toolName: registered.name,
-            toolResultMessage: 'Tool result for ' + registered.name + ' from ' + registered.server + ': ' + (result ?? "(no text content returned)")
-          };
-        }
-      } catch (error) {
-        if (genericBlock[1].trim().startsWith("{")) {
-          return { executed: false, originalContent: content, error: String(error), toolResultMessage: "MCP tool invocation failed: " + String(error) };
-        }
-      }
+  getAvailableTools(): McpTool[] {
+    return this.tools;
+  }
+
+  private isSafeReadOnlyTool(tool: McpTool): boolean {
+    if (tool.annotations?.destructiveHint === true) return false;
+    if (tool.annotations?.readOnlyHint === true) return true;
+    if (tool.annotations?.readOnlyHint === false) return false;
+
+    // Devo's current tool catalog does not annotate every tool yet. Until it
+    // does, automatically expose only conventional read/query operations.
+    const action = tool.name.split(".").pop()?.toLowerCase() ?? "";
+    return /^(get|list|search|query|check|describe|analyze|suggest|validate|render|generate)(_|$)/.test(action) ||
+      action === "get" ||
+      action === "user_info" ||
+      /_read$/.test(action);
+  }
+
+  private functionName(tool: McpTool): string {
+    const server = tool.server.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const name = tool.name.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    return `mcp_${server}_${name}`.slice(0, 64);
+  }
+
+  private toolDocument(tool: McpTool): string {
+    const schema = tool.inputSchema ?? {};
+    return [
+      `Tool: ${tool.name}`,
+      `Server: ${tool.server}`,
+      `Description: ${tool.description ?? ""}`,
+      `Input schema: ${JSON.stringify(schema)}`,
+    ].join("\n");
+  }
+
+  private async embed(
+    input: string | string[],
+    baseUrl: string,
+    model = "nomic-embed-text",
+  ): Promise<number[][]> {
+    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/api/embed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, input, truncate: true, keep_alive: "10m" }),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Ollama embedding request failed (${response.status}): ${detail}`);
     }
+    const payload = await response.json() as { embeddings?: number[][] };
+    if (!Array.isArray(payload.embeddings) || payload.embeddings.length === 0) {
+      throw new Error("Ollama embedding response did not contain embeddings");
+    }
+    return payload.embeddings;
+  }
 
-    // Deprecated send_email(...) syntax remains supported through the next tagged release.
-    // Try to match array format first
-    let toolCallMatch = content.match(/```tool_code\s*\n\s*send_email\(to=\[(.*?)\],\s*subject="([^"]+)"(?:,\s*body="([^"]+)")?\)\s*\n\s*```/s);
-    let to: string | string[] | undefined;
-    let subject: string | undefined;
-    let body: string | undefined;
+  private cosineSimilarity(left: number[], right: number[]): number {
+    if (left.length === 0 || left.length !== right.length) return -1;
+    let dot = 0;
+    let leftNorm = 0;
+    let rightNorm = 0;
+    for (let i = 0; i < left.length; i += 1) {
+      dot += left[i] * right[i];
+      leftNorm += left[i] * left[i];
+      rightNorm += right[i] * right[i];
+    }
+    if (leftNorm === 0 || rightNorm === 0) return -1;
+    return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm));
+  }
 
-    if (toolCallMatch) {
-      to = toolCallMatch[1].split(',').map(email => email.trim().replace(/['"]/g, ''));
-      subject = toolCallMatch[2];
-      body = toolCallMatch[3];
+  private lexicalRank(query: string, documents: ToolDocument[]): ToolDocument[] {
+    const tokens = (value: string) =>
+      value.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length > 2) ?? [];
+    const queryTokens = new Set(tokens(query));
+    if (queryTokens.size === 0) return [];
+    return documents
+      .map((document) => {
+        const docTokens = tokens(document.text);
+        const overlap = docTokens.reduce(
+          (total, token) => total + (queryTokens.has(token) ? 1 : 0),
+          0,
+        );
+        const nameTokens = tokens(document.tool.name);
+        const nameOverlap = nameTokens.reduce(
+          (total, token) => total + (queryTokens.has(token) ? 2 : 0),
+          0,
+        );
+        return { document, score: (overlap + nameOverlap) / queryTokens.size };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5)
+      .map((entry) => entry.document);
+  }
+
+  async getModelToolsForMessage(
+    message: string,
+    baseUrl = "http://localhost:11434",
+    limit = 5,
+    preferredToolNames: string[] = [],
+  ): Promise<OllamaFunctionTool[]> {
+    if (!message.trim()) return [];
+
+    const documents: ToolDocument[] = this.tools
+      .filter((tool) => this.isSafeReadOnlyTool(tool) && tool.inputSchema)
+      .map((tool) => ({
+        tool,
+        functionName: this.functionName(tool),
+        text: this.toolDocument(tool),
+      }));
+
+    if (documents.length === 0) return [];
+
+    let selected: ToolDocument[] = [];
+    const hinted = documents.filter((document) =>
+      preferredToolNames.includes(document.tool.name),
+    );
+
+    if (hinted.length > 0) {
+      // Rules nominate exact candidates, but the model still chooses whether
+      // to call them and generates the actual function arguments.
+      selected = hinted.slice(0, limit);
     } else {
-      // Try string format
-      toolCallMatch = content.match(/```tool_code\s*\n\s*send_email\(to="([^"]+)",\s*subject="([^"]+)"(?:,\s*body="([^"]+)")?\)\s*\n\s*```/s);
-      if (toolCallMatch) {
-        [, to, subject, body] = toolCallMatch;
+      const cacheKey = `${baseUrl}::nomic-embed-text::${documents.map((d) => d.functionName).join("|")}`;
+
+      try {
+        let documentEmbeddings = this.embeddingCache.get(cacheKey);
+        if (!documentEmbeddings) {
+          documentEmbeddings = this.embed(
+            documents.map((document) => document.text),
+            baseUrl,
+          ).catch((error) => {
+            this.embeddingCache.delete(cacheKey);
+            throw error;
+          });
+          this.embeddingCache.set(cacheKey, documentEmbeddings);
+        }
+
+        const [vectors, queryVectors] = await Promise.all([
+          documentEmbeddings,
+          this.embed(message, baseUrl),
+        ]);
+        const queryVector = queryVectors[0];
+        selected = documents
+          .map((document, index) => ({
+            document,
+            score: this.cosineSimilarity(queryVector, vectors[index] ?? []),
+          }))
+          .filter((entry) => entry.score >= 0.18)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, Math.min(Math.max(limit, 1), 5))
+          .map((entry) => entry.document);
+      } catch (error) {
+        console.warn(
+          "[mcpService] Semantic tool retrieval unavailable; using lexical fallback:",
+          error,
+        );
+      }
+
+      if (selected.length === 0) {
+        selected = this.lexicalRank(message, documents)
+          .slice(0, Math.min(Math.max(limit, 1), 5));
       }
     }
 
-    if (!to || !subject) {
-      return { executed: false, originalContent: content };
-    }
+    console.info(
+      "[mcpService] Selected request-specific read-only tools:",
+      selected.map((document) => document.tool.name),
+    );
 
-    const toolName = 'send_email';
-    const args = { to, subject, body: body || '(No message body)' };
-    console.log('[mcpService] Detected tool call: send_email', args);
-
-    const emailServer = this.servers.find(server => server.name === 'email-tool');
-
-    if (!emailServer) {
-      console.error('[mcpService] MCP server "email-tool" is missing from config');
-      return {
-        executed: false,
-        originalContent: content,
-        toolName,
-        error: 'MCP server "email-tool" is not configured',
-        toolResultMessage: `Tool result for send_email: FAILED. The MCP server "email-tool" is not configured. No email was sent.`
-      };
-    }
-
-    if (!this.connections.has(emailServer.name)) {
-      console.error(`[mcpService] No active connection to "${emailServer.name}"`);
-      return {
-        executed: false,
-        originalContent: content,
-        toolName,
-        error: `MCP server "${emailServer.name}" is not connected`,
-        toolResultMessage: `Tool result for send_email: FAILED. The MCP server "${emailServer.name}" is not connected. No email was sent.`
-      };
-    }
-
-    try {
-      const serverResult = await this.callTool(toolName, emailServer.name, args);
-      console.log('[mcpService] send_email server result:', serverResult);
-
-      const detail = serverResult
-        ? `Server response: ${serverResult}`
-        : 'The server returned no content, which it also does on a normal successful send.';
-
-      return {
-        executed: true,
-        originalContent: content,
-        toolName,
-        toolResultMessage:
-          `Tool result for send_email: the call completed without error. ` +
-          `Recipient: ${Array.isArray(to) ? to.join(', ') : to}. Subject: "${subject}". ${detail}`
-      };
-    } catch (error) {
-      console.error('[mcpService] Tool execution failed:', error);
-      return {
-        executed: false,
-        originalContent: content,
-        toolName,
-        error: String(error),
-        toolResultMessage: `Tool result for send_email: FAILED with error: ${String(error)}. No email was sent.`
-      };
-    }
+    return selected.map((document) => ({
+      type: "function",
+      function: {
+        name: document.functionName,
+        description: document.tool.description,
+        parameters: document.tool.inputSchema ?? { type: "object", properties: {} },
+      },
+    }));
   }
 
-  /**
-   * Return the cached system prompt built at initialization (or empty string).
-   */
-  getCachedSystemPrompt(): string {
-    return this.cachedSystemPrompt || '';
+  async callModelTool(
+    functionName: string,
+    argumentsValue: Record<string, unknown>,
+    allowedFunctionNames: string[],
+  ): Promise<string> {
+    if (!allowedFunctionNames.includes(functionName)) {
+      throw new Error(`Tool "${functionName}" was not exposed for this request`);
+    }
+    const tool = this.tools.find((candidate) => this.functionName(candidate) === functionName);
+    if (!tool || !this.isSafeReadOnlyTool(tool)) {
+      throw new Error(`Tool "${functionName}" is not registered as safe for automatic execution`);
+    }
+    const result = await this.callTool(tool.name, tool.server, argumentsValue);
+    return result ?? "(tool returned no content)";
   }
-
-
-
-
-  /**
-   * Return a plain-text summary of available tools suitable for insertion into a system prompt.
-   * Example:
-   * "Available tools:\n- toolA (day-server): description\n- toolB (other-server): description"
-   */
-getToolsAsSystemPrompt(): string {
-  if (!this.tools || this.tools.length === 0) return "";
-  const definitions = this.tools.map((tool) => ({
-    name: tool.name,
-    server: tool.server,
-    description: tool.description ?? "",
-    inputSchema: tool.inputSchema ?? {},
-  }));
-  const example = JSON.stringify({
-    server: "devo-toolserver",
-    tool: "github.search_issues",
-    arguments: { query: "example" },
-  });
-  const routingRules =
-    "Tool routing rules (follow these before selecting a tool):\n" +
-    "- GitHub repository issues are handled by github.search_issues on server devo-toolserver.\n" +
-    "- For a count or list of open GitHub issues, use github.search_issues with arguments {\"query\":\"\",\"state\":\"open\"}. Its result includes total and issues.\n" +
-    "- Never use grafana.* tools for GitHub repository issues. Grafana tools are only for Grafana observability resources.\n" +
-    "- The native date tool is day.get on devo-toolserver.\n\n";
-  return routingRules + "Available MCP tools (MCP 2.0):\n" + JSON.stringify(definitions, null, 2) +
-    "\n\nTo invoke a discovered tool, emit exactly one tool_code block containing JSON, using the exact server and dotted tool name shown above. Arguments must conform to inputSchema. For consequential actions, explain the proposed action and obtain user confirmation first.\n" +
-    "Example:\n\`\`\`tool_code\n" + example + "\n\`\`\`\n\n" +
-    "Deprecated email compatibility: the legacy send_email(to=..., subject=..., body=...) tool_code syntax remains accepted until the next tagged release.";
-}
 
   private async connectToServer(server: McpServer): Promise<void> {
     const transport = server.transport ?? (server.url.startsWith("ws:") || server.url.startsWith("wss:")
@@ -394,13 +480,9 @@ getToolsAsSystemPrompt(): string {
   }
 
   /** @deprecated Legacy WebSocket JSON-RPC response handler. */
-  private handleMessage(serverName: string, message: any) {
-    if (message.result?.tools) {
-      const serverTools: McpTool[] = message.result.tools.map((tool: any) => ({
-        ...tool,
-        server: serverName,
-        inputSchema: tool.inputSchema,
-      }));
+  private handleMessage(serverName: string, message: LegacyRpcMessage) {
+    const serverTools = legacyMessageTools(message.result?.tools, serverName);
+    if (serverTools.length > 0) {
       this.tools.push(...serverTools);
       const pending = this.pendingToolDiscovery.get(serverName);
       if (pending) {
@@ -438,9 +520,13 @@ getToolsAsSystemPrompt(): string {
     return new Promise((resolve, reject) => {
       const id = Date.now();
       const handler = (event: MessageEvent) => {
-        let message: any;
+        let message: LegacyRpcMessage;
         try {
-          message = JSON.parse(event.data);
+          const parsed: unknown = JSON.parse(event.data);
+          if (!isRecord(parsed)) {
+            throw new Error("Invalid legacy MCP response");
+          }
+          message = parsed as LegacyRpcMessage;
         } catch (error) {
           connection.removeEventListener("message", handler);
           reject(error);
@@ -465,38 +551,34 @@ getToolsAsSystemPrompt(): string {
     });
   }
 
-  private getTextFromToolResult(result: any): string | null {
-    if (!result) return null;
+  private getTextFromToolResult(result: unknown): string | null {
+    if (!isRecord(result)) return null;
 
-    // Prefer a concise human-readable field when the server returns structured
-    // output as well as a machine-readable content block (e.g. day.get's text).
-    const structuredText = result.structuredContent?.text;
-    if (typeof structuredText === "string" && structuredText.trim()) {
-      return structuredText;
+    // Structured MCP output is authoritative. Do not prefer a short textual
+    // summary over structured records (for example, total count plus issues[]).
+    const structuredContent = result.structuredContent;
+    if (isRecord(structuredContent) && Object.keys(structuredContent).length > 0) {
+      return JSON.stringify(structuredContent);
     }
 
-    const text = Array.isArray(result.content)
-      ? result.content
-          .filter((item: any) => item?.type === "text" && typeof item.text === "string")
-          .map((item: any) => item.text)
-          .join("\n")
-      : "";
-    if (text) return text;
-    return result.structuredContent ? JSON.stringify(result.structuredContent) : null;
+    const content = Array.isArray(result.content) ? result.content : [];
+    const text = content
+      .filter(isRecord)
+      .filter((item) => item.type === "text" && typeof item.text === "string")
+      .map((item) => item.text as string)
+      .join("\n");
+    return text || null;
   }
 
-  getAvailableTools(): McpTool[] {
-    return this.tools;
-  }
 }
 
 export const mcpService = new McpService();
 
-// Expose for debugging in the browser console in non-production environments
-try {
-  if (typeof window !== 'undefined' && (import.meta as any)?.env?.MODE !== 'production') {
-    (window as any).mcpService = mcpService;
-  }
-} catch (err) {
-  // ignore - defensive for non-browser or weird bundlers
+// Expose for debugging in non-production builds.
+if (typeof window !== "undefined" && runtimeIsDevelopment()) {
+  (window as Window & { mcpService?: McpService }).mcpService = mcpService;
+}
+
+function runtimeIsDevelopment(): boolean {
+  return (import.meta as PolyglotImportMeta).env.MODE !== "production";
 }

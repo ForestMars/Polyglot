@@ -1,0 +1,128 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  healthCheck: vi.fn(),
+  chat: vi.fn(),
+  callModelTool: vi.fn(),
+}));
+
+vi.mock("@/services/ollama", () => ({
+  OllamaService: class MockOllamaService {
+    healthCheck = mocks.healthCheck;
+    chat = mocks.chat;
+  },
+}));
+
+vi.mock("@/services/mcpService", () => ({
+  mcpService: { callModelTool: mocks.callModelTool },
+}));
+
+import { ApiService } from "@/services/api";
+import type { OllamaTool } from "@/services/ollama";
+
+describe("ApiService native Ollama tool-calling loop", () => {
+  const tool: OllamaTool = {
+    type: "function",
+    function: {
+      name: "mcp_devo_toolserver_github_search_issues",
+      description: "Search open GitHub issues",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string" }, state: { type: "string" } },
+        required: ["query"],
+      },
+    },
+  };
+
+  beforeEach(() => {
+    mocks.healthCheck.mockReset().mockResolvedValue(true);
+    mocks.chat.mockReset();
+    mocks.callModelTool.mockReset();
+  });
+
+  it("executes native tool calls and returns the model's synthesized response", async () => {
+    const issuePayload = {
+      total: 1,
+      issues: [{ number: 42, title: "Restore issue listing", state: "open" }],
+    };
+    mocks.chat
+      .mockResolvedValueOnce({
+        model: "qwen2.5:7b",
+        created_at: "2026-12-07T12:00:00.000Z",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{
+            function: {
+              name: tool.function.name,
+              arguments: { query: "", state: "open" },
+            },
+          }],
+        },
+        done: true,
+      })
+      .mockResolvedValueOnce({
+        model: "qwen2.5:7b",
+        created_at: "2026-12-07T12:00:01.000Z",
+        message: {
+          role: "assistant",
+          content: "There is one open issue: #42, Restore issue listing.",
+        },
+        done: true,
+      });
+    mocks.callModelTool.mockResolvedValue(JSON.stringify(issuePayload));
+
+    const response = await new ApiService().sendMessage({
+      provider: "ollama",
+      model: "qwen2.5:7b",
+      messages: [{ role: "user", content: "List open GitHub issues" }],
+      tools: [tool],
+    });
+
+    expect(response.content).toContain("#42");
+    expect(mocks.callModelTool).toHaveBeenCalledWith(
+      tool.function.name,
+      { query: "", state: "open" },
+      [tool.function.name],
+    );
+    expect(mocks.chat).toHaveBeenCalledTimes(2);
+
+    const followUpRequest = mocks.chat.mock.calls[1][0];
+    expect(followUpRequest.tools).toEqual([tool]);
+    expect(followUpRequest.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        role: "assistant",
+        tool_calls: [{
+          function: {
+            name: tool.function.name,
+            arguments: { query: "", state: "open" },
+          },
+        }],
+      }),
+      expect.objectContaining({
+        role: "tool",
+        tool_name: tool.function.name,
+        content: JSON.stringify(issuePayload),
+      }),
+    ]));
+  });
+
+  it("does not send a tool catalog when no candidates were selected", async () => {
+    mocks.chat.mockResolvedValueOnce({
+      model: "qwen2.5:7b",
+      created_at: "2026-12-07T12:00:00.000Z",
+      message: { role: "assistant", content: "Hello." },
+      done: true,
+    });
+
+    const response = await new ApiService().sendMessage({
+      provider: "ollama",
+      model: "qwen2.5:7b",
+      messages: [{ role: "user", content: "Hello" }],
+    });
+
+    expect(response.content).toBe("Hello.");
+    expect(mocks.chat).toHaveBeenCalledTimes(1);
+    expect(mocks.chat.mock.calls[0][0]).not.toHaveProperty("tools");
+  });
+});

@@ -13,6 +13,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { ApiService } from "@/services/api";
 import { Conversation, Message } from "@/types/conversation";
 import { messageRouter } from "@/services/messageRouter";
+import { mcpService } from "@/services/mcpService";
 import { runRAGPipeline } from "@/services/rag/ragPipeline";
 
 const FORCE_ENABLE_RAG = false;
@@ -207,8 +208,10 @@ export const ChatInterface = () => {
       try {
         if (selectedProvider === "ollama") {
           const response = await fetch("http://localhost:11434/api/tags");
-          const data = await response.json();
-          const modelNames = data.models?.map((m: any) => m.name) || [];
+          const data = await response.json() as {
+            models?: Array<{ name: string }>;
+          };
+          const modelNames = data.models?.map((model) => model.name) || [];
           setAvailableModels(modelNames);
 
           setProviders((prev) =>
@@ -328,7 +331,6 @@ export const ChatInterface = () => {
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
 
-    let mcpResult: string | null = null;
     let ragUsed = false;
     try {
       setIsLoading(true);
@@ -356,12 +358,30 @@ export const ChatInterface = () => {
         }
       }
 
-      // Route eligible date/time questions through Devo's native MCP tool only
-      // after the user's message has been added to the local conversation.
-      // The result becomes context for the model, not the chat answer itself.
-      console.log("🔍 About to call messageRouter.handleMessage() with:", userInput);
-      mcpResult = await messageRouter.handleMessage(userInput, messages);
-      console.log("🔍 messageRouter returned:", mcpResult);
+      // Preserve deterministic MCP dispatch for exact, known intents. The
+      // model receives the result as authoritative context and synthesizes
+      // the answer; it does not need to independently rediscover this tool.
+      const toolRoute = await messageRouter.routeMessage(userInput, messages);
+      console.log("[chat] Deterministic MCP route:", toolRoute);
+
+      if (toolRoute.useMCP) {
+        // A deterministic tool call must wait until the MCP catalog and
+        // server connection have finished initialization before execution.
+        await mcpService.ready;
+      } else {
+        // Keep semantic candidate discovery bounded for ordinary requests.
+        await Promise.race([
+          mcpService.ready,
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+
+      const mcpResult = toolRoute.useMCP
+        ? await messageRouter.executeRoute(toolRoute)
+        : null;
+      if (mcpResult) {
+        console.log("[chat] Deterministic MCP execution completed:", toolRoute.toolName);
+      }
 
       // Create the assistant message placeholder
       const assistantMessage: Message = {
@@ -396,7 +416,7 @@ export const ChatInterface = () => {
 
       messagesToSend.push({ role: "user", content: userInput });
 
-      // MCP system-prompt injection is handled centrally by ApiService (cached at initialization).
+      // MCP tool schemas are selected at send time and sent as native function definitions.
 
       if (FORCE_ENABLE_RAG || enableRAG) {
         console.log("🔍 RAG is enabled, querying for context...");
@@ -486,11 +506,12 @@ export const ChatInterface = () => {
       }
       // === End RAG integration ===
 
-      // Keep the user's original message intact in the UI and chat history.
-      // Add the MCP result only to the model request so the selected model can
-      // turn structured tool output into a natural-language answer.
+      // Include deterministic MCP output only in the model request. Keep the
+      // transcript's original user message unchanged.
       if (mcpResult) {
-        const currentUserIndex = messagesToSend.map((message) => message.role).lastIndexOf("user");
+        const currentUserIndex = messagesToSend
+          .map((message) => message.role)
+          .lastIndexOf("user");
         if (currentUserIndex >= 0) {
           messagesToSend[currentUserIndex] = {
             ...messagesToSend[currentUserIndex],
@@ -503,7 +524,7 @@ export const ChatInterface = () => {
         }
       }
 
-      // Send the message to the LLM using existing ApiService
+// Send the message to the LLM using existing ApiService
       console.log("🔍 Sending to LLM:", {
         provider: selectedProvider,
         model: selectedModel,
@@ -518,16 +539,30 @@ export const ChatInterface = () => {
 
       const apiKey = settings?.[selectedApiKey] || "";
       const apiService = new ApiService();
+      const ollamaBaseUrl = settings?.ollamaBaseUrl || "http://localhost:11434";
+      const recentContext = messages
+        .slice(-6)
+        .map((message) => `${message.role}: ${message.content}`)
+        .join("\n");
+
+      // A deterministic route has already executed above. Use native model
+      // tool calling only when no exact deterministic route matched.
+      const modelTools =
+        selectedProvider === "ollama" && !toolRoute.useMCP
+          ? await mcpService.getModelToolsForMessage(
+              `${recentContext}\nuser: ${userInput}`,
+              ollamaBaseUrl,
+              5,
+            )
+          : [];
       const response = await apiService.sendMessage({
         provider: selectedProvider,
         model: selectedModel,
         messages: messagesToSend,
         apiKey,
-        baseUrl:
-          selectedProvider === "ollama" ? "http://localhost:11434" : undefined,
-        // Direct MCP routes already supplied authoritative tool output above.
-        // Do not prepend all 65 tool schemas to this synthesis-only request.
-        includeMcpSystemPrompt: mcpResult === null,
+        baseUrl: selectedProvider === "ollama" ? ollamaBaseUrl : undefined,
+        // Only request-specific native function definitions reach Ollama.
+        tools: modelTools,
       });
 
       // Calculate thinking time

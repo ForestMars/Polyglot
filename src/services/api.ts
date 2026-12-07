@@ -1,8 +1,10 @@
 // src/services/api.ts
 import {
   OllamaService,
+  type OllamaMessage,
   type OllamaRequest,
   type OllamaResponse,
+  type OllamaTool,
 } from "./ollama";
 import { OpenRouterService } from "./providers/openrouter";
 import { TogetherService } from "./providers/together";
@@ -17,12 +19,8 @@ export interface ChatRequest {
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
   apiKey?: string;
   baseUrl?: string;
-  /**
-   * Set false when the current request already contains the result of a
-   * deterministically routed MCP call. In that case the full tool catalog
-   * only bloats the model prompt and is not needed for synthesis.
-   */
-  includeMcpSystemPrompt?: boolean;
+  /** Request-scoped native tools selected for this user turn. */
+  tools?: OllamaTool[];
 }
 
 export interface ChatResponse {
@@ -76,39 +74,13 @@ export class ApiService {
   }
 
   async sendMessage(request: ChatRequest): Promise<ChatResponse> {
-    let { provider, model, messages, baseUrl } = request;
-
-    // Include the MCP catalog only when the model may need to select a tool.
-    // Deterministically routed calls already have their tool result in the
-    // request and should not pay the prompt-evaluation cost of all tool schemas.
-    try {
-      const hasSystem = messages.some((m) => m.role === "system");
-      if (request.includeMcpSystemPrompt !== false && !hasSystem) {
-        // Wait briefly for MCP service initialization if it's still in progress.
-        try {
-          await Promise.race([
-            (mcpService as any).ready,
-            new Promise((resolve) => setTimeout(resolve, 1500)),
-          ]);
-        } catch {}
-
-        const sys = mcpService.getCachedSystemPrompt
-          ? mcpService.getCachedSystemPrompt()
-          : "";
-        if (sys && sys.length > 0) {
-          messages = [{ role: "system", content: sys }, ...messages];
-        }
-      }
-    } catch (err) {
-      // Fail-safe: don't block message sending if mcpService isn't available or errors
-      console.warn("⚠️ Failed to prepend MCP system prompt:", err);
-    }
+    const { provider, model, messages, baseUrl } = request;
 
     // @TODO Move configuration into declarative yaml. 
     try {
       switch (provider) {
         case "ollama":
-          return await this.handleOllamaRequest(model, messages, baseUrl);
+          return await this.handleOllamaRequest(model, messages, baseUrl, request.tools ?? []);
         case "openai":
           return await this.handleOpenAIRequest(
             model,
@@ -162,66 +134,92 @@ export class ApiService {
     model: string,
     messages: Array<{ role: "user" | "assistant" | "system"; content: string }>,
     baseUrl?: string,
+    tools: OllamaTool[] = [],
   ): Promise<ChatResponse> {
     console.log("[handleOllamaRequest] Starting request with model:", model);
     console.log("[handleOllamaRequest] Base URL:", baseUrl || "default");
+    console.log("[handleOllamaRequest] Request-scoped MCP tools:", tools.map((tool) => tool.function.name));
 
-    // Always create a new instance with the provided base URL or use the default
     const ollamaService = new OllamaService(baseUrl);
-
     try {
-      console.log("[handleOllamaRequest] Checking Ollama health...");
       const isHealthy = await ollamaService.healthCheck();
-      console.log("[handleOllamaRequest] Health check result:", isHealthy);
-
       if (!isHealthy) {
         throw new Error(
           "Ollama is not running. Please start Ollama and ensure it's accessible at the configured URL.",
         );
       }
 
-      const ollamaRequest: OllamaRequest = {
-        model,
-        messages: messages.map((msg) => ({
-          role: msg.role,
-          content: msg.content,
-        })),
-        stream: false,
-        options: {
-          temperature: 0.7,
-          top_p: 0.9,
-        },
-      };
+      const conversation: OllamaMessage[] = messages.map((message) => ({
+        role: message.role,
+        content: message.content,
+      }));
+      const allowedFunctionNames = tools.map((tool) => tool.function.name);
+      const maxToolRounds = 5;
+      const startedAt = Date.now();
+      let response: OllamaResponse | undefined;
 
-      console.log(
-        "[handleOllamaRequest] Sending request to Ollama:",
-        JSON.stringify(ollamaRequest, null, 2),
-      );
+      for (let round = 0; round <= maxToolRounds; round += 1) {
+        const request: OllamaRequest = {
+          model,
+          messages: conversation,
+          ...(tools.length > 0 && round < maxToolRounds ? { tools } : {}),
+          stream: false,
+          options: { temperature: 0.7, top_p: 0.9 },
+        };
 
-      const startTime = Date.now();
-      const response = await ollamaService.chat(ollamaRequest);
-      const endTime = Date.now();
+        response = await ollamaService.chat(request);
+        const toolCalls = response.message.tool_calls ?? [];
 
-      console.log(
-        `[handleOllamaRequest] Received response in ${endTime - startTime}ms`,
-      );
-      console.log(
-        "[handleOllamaRequest] Response:",
-        JSON.stringify(response, null, 2),
-      );
+        if (toolCalls.length === 0) {
+          return {
+            content: response.message.content ?? "",
+            provider: "ollama",
+            model: response.model,
+            timestamp: new Date(response.created_at),
+            responseTime: Date.now() - startedAt,
+          };
+        }
 
-      // Check for tool calls via mcpService
-      const toolResult = await mcpService.detectAndExecuteTool(
-        response.message.content,
-      );
+        if (round === maxToolRounds) {
+          throw new Error(`Model exceeded the maximum of ${maxToolRounds} MCP tool rounds`);
+        }
 
-      return {
-        content: toolResult.originalContent,
-        provider: "ollama",
-        model: response.model,
-        timestamp: new Date(response.created_at),
-        responseTime: endTime - startTime,
-      };
+        // Preserve the assistant's native tool_calls message in the history,
+        // then append one tool result message for each execution.
+        conversation.push({
+          role: "assistant",
+          content: response.message.content ?? "",
+          tool_calls: toolCalls,
+        });
+
+        for (const toolCall of toolCalls) {
+          const functionName = toolCall.function?.name;
+          const args = toolCall.function?.arguments;
+          let resultText: string;
+
+          try {
+            if (!functionName || !args || typeof args !== "object" || Array.isArray(args)) {
+              throw new Error("Model returned an invalid tool call");
+            }
+            resultText = await mcpService.callModelTool(
+              functionName,
+              args,
+              allowedFunctionNames,
+            );
+          } catch (error) {
+            resultText = `Tool execution failed: ${error instanceof Error ? error.message : String(error)}`;
+            console.error("[handleOllamaRequest] MCP tool execution failed:", error);
+          }
+
+          conversation.push({
+            role: "tool",
+            tool_name: functionName || "unknown",
+            content: resultText,
+          });
+        }
+      }
+
+      throw new Error("Ollama tool-calling loop ended unexpectedly");
     } catch (error) {
       console.error("[handleOllamaRequest] Request failed:", error);
       throw error;
@@ -428,11 +426,12 @@ export class ApiService {
     baseUrl?: string,
   ): Promise<boolean> {
     switch (provider) {
-      case "ollama":
+      case "ollama": {
         const ollamaService = baseUrl
           ? new OllamaService(baseUrl)
           : this.ollamaService;
         return await ollamaService.healthCheck();
+      }
       case "ovenrouter":
         return await new OvenRouterService(baseUrl).healthCheck();
       case "openai":
