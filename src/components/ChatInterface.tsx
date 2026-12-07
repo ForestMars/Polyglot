@@ -360,7 +360,7 @@ export const ChatInterface = () => {
       // after the user's message has been added to the local conversation.
       // The result becomes context for the model, not the chat answer itself.
       console.log("🔍 About to call messageRouter.handleMessage() with:", userInput);
-      mcpResult = await messageRouter.handleMessage(userInput);
+      mcpResult = await messageRouter.handleMessage(userInput, messages);
       console.log("🔍 messageRouter returned:", mcpResult);
 
       // Create the assistant message placeholder
@@ -510,7 +510,8 @@ export const ChatInterface = () => {
         messageCount: messagesToSend.length,
         hasSystemMessage: messagesToSend.some((m) => m.role === "system"),
         userMessage:
-          messagesToSend
+          [...messagesToSend]
+            .reverse()
             .find((m) => m.role === "user")
             ?.content?.substring(0, 100) + "...",
       });
