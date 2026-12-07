@@ -45,6 +45,18 @@ describe('MessageRouter', () => {
     );
   });
 
+  it('interprets "all open GitHub issues" as all issues in the open state', async () => {
+    callTool.mockResolvedValue('{"total":12,"issues":[]}');
+
+    await router.handleMessage('List all open GitHub issues');
+
+    expect(callTool).toHaveBeenCalledWith(
+      'github.search_issues',
+      'devo-toolserver',
+      { query: '', state: 'open' },
+    );
+  });
+
   it('uses the requested state for GitHub issue listings', async () => {
     callTool.mockResolvedValue('{"total":3,"issues":[]}');
 
