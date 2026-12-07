@@ -17,6 +17,12 @@ export interface ChatRequest {
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
   apiKey?: string;
   baseUrl?: string;
+  /**
+   * Set false when the current request already contains the result of a
+   * deterministically routed MCP call. In that case the full tool catalog
+   * only bloats the model prompt and is not needed for synthesis.
+   */
+  includeMcpSystemPrompt?: boolean;
 }
 
 export interface ChatResponse {
@@ -72,10 +78,12 @@ export class ApiService {
   async sendMessage(request: ChatRequest): Promise<ChatResponse> {
     let { provider, model, messages, baseUrl } = request;
 
-    // If no explicit system message was provided, attempt to inject the cached MCP system prompt.
+    // Include the MCP catalog only when the model may need to select a tool.
+    // Deterministically routed calls already have their tool result in the
+    // request and should not pay the prompt-evaluation cost of all tool schemas.
     try {
       const hasSystem = messages.some((m) => m.role === "system");
-      if (!hasSystem) {
+      if (request.includeMcpSystemPrompt !== false && !hasSystem) {
         // Wait briefly for MCP service initialization if it's still in progress.
         try {
           await Promise.race([

@@ -46,6 +46,7 @@
         "idb": "^8.0.3",
         "input-otp": "^1.4.2",
         "lucide-react": "^0.544.0",
+        "@modelcontextprotocol/sdk": "^1.22.0",
         "model-context-protocol": "^1.0.2",
         "next-themes": "^0.4.6",
         "nodemailer": "^7.0.10",
