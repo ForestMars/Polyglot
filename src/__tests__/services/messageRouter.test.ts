@@ -31,6 +31,32 @@ describe('MessageRouter', () => {
     );
   });
 
+  it('routes GitHub open-issue counts directly to the Devo GitHub tool', async () => {
+    callTool.mockResolvedValue('{"total":12,"issues":[]}');
+
+    const result = await router.handleMessage('How many open GitHub issues are there?');
+
+    expect(result).toBe('{"total":12,"issues":[]}');
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(callTool).toHaveBeenCalledWith(
+      'github.search_issues',
+      'devo-toolserver',
+      { query: '', state: 'open' },
+    );
+  });
+
+  it('uses the requested state for GitHub issue listings', async () => {
+    callTool.mockResolvedValue('{"total":3,"issues":[]}');
+
+    await router.handleMessage('List all closed GitHub issues');
+
+    expect(callTool).toHaveBeenCalledWith(
+      'github.search_issues',
+      'devo-toolserver',
+      { query: '', state: 'closed' },
+    );
+  });
+
   it('leaves ordinary messages on the model path', async () => {
     const result = await router.handleMessage('Explain eventual coherence');
 
