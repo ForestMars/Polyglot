@@ -460,11 +460,21 @@ getToolsAsSystemPrompt(): string {
   }
 
   private getTextFromToolResult(result: any): string | null {
-    if (!result || !Array.isArray(result.content)) return null;
-    const text = result.content
-      .filter((item: any) => item?.type === "text" && typeof item.text === "string")
-      .map((item: any) => item.text)
-      .join("\n");
+    if (!result) return null;
+
+    // Prefer a concise human-readable field when the server returns structured
+    // output as well as a machine-readable content block (e.g. day.get's text).
+    const structuredText = result.structuredContent?.text;
+    if (typeof structuredText === "string" && structuredText.trim()) {
+      return structuredText;
+    }
+
+    const text = Array.isArray(result.content)
+      ? result.content
+          .filter((item: any) => item?.type === "text" && typeof item.text === "string")
+          .map((item: any) => item.text)
+          .join("\n")
+      : "";
     if (text) return text;
     return result.structuredContent ? JSON.stringify(result.structuredContent) : null;
   }
