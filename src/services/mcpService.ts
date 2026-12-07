@@ -286,9 +286,15 @@ getToolsAsSystemPrompt(): string {
     tool: "github.search_issues",
     arguments: { query: "example" },
   });
-  return "Available MCP tools (MCP 2.0):\n" + JSON.stringify(definitions, null, 2) +
-    "\n\nTo invoke a discovered tool, emit exactly one tool_code block containing JSON, using the exact server and dotted tool name shown above. Arguments must conform to inputSchema. For consequential actions, explain the proposed action and obtain user confirmation first.\n" +
-    "Example:\n```tool_code\n" + example + "\n```\n\n" +
+  const routingRules =
+    "Tool routing rules (follow these before selecting a tool):\\n" +
+    "- GitHub repository issues are handled by github.search_issues on server devo-toolserver.\\n" +
+    "- For a count or list of open GitHub issues, use github.search_issues with arguments {\\\"query\\\":\\\"\\\",\\\"state\\\":\\\"open\\\"}. Its result includes total and issues.\\n" +
+    "- Never use grafana.* tools for GitHub repository issues. Grafana tools are only for Grafana observability resources.\\n" +
+    "- The native date tool is day.get on devo-toolserver.\\n\\n";
+  return routingRules + "Available MCP tools (MCP 2.0):\\n" + JSON.stringify(definitions, null, 2) +
+    "\\n\\nTo invoke a discovered tool, emit exactly one tool_code block containing JSON, using the exact server and dotted tool name shown above. Arguments must conform to inputSchema. For consequential actions, explain the proposed action and obtain user confirmation first.\\n" +
+    "Example:\\n```tool_code\\n" + example + "\\n```\\n\\n" +
     "Deprecated email compatibility: the legacy send_email(to=..., subject=..., body=...) tool_code syntax remains accepted until the next tagged release.";
 }
 
