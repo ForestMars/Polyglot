@@ -358,12 +358,23 @@ export const ChatInterface = () => {
         }
       }
 
-      // Deterministic routing narrows candidates; the model still makes
-      // the native function call and generates its arguments.
+      // Preserve deterministic MCP dispatch for exact, known intents. The
+      // model receives the result as authoritative context and synthesizes
+      // the answer; it does not need to independently rediscover this tool.
       const toolRoute = await messageRouter.routeMessage(userInput, messages);
-      const preferredToolNames =
-        toolRoute.useMCP && toolRoute.toolName ? [toolRoute.toolName] : [];
-      console.log("[chat] Deterministic MCP candidate hint:", toolRoute);
+      console.log("[chat] Deterministic MCP route:", toolRoute);
+
+      await Promise.race([
+        mcpService.ready,
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+
+      const mcpResult = toolRoute.useMCP
+        ? await messageRouter.executeRoute(toolRoute)
+        : null;
+      if (mcpResult) {
+        console.log("[chat] Deterministic MCP execution completed:", toolRoute.toolName);
+      }
 
       // Create the assistant message placeholder
       const assistantMessage: Message = {
@@ -488,6 +499,24 @@ export const ChatInterface = () => {
       }
       // === End RAG integration ===
 
+      // Include deterministic MCP output only in the model request. Keep the
+      // transcript's original user message unchanged.
+      if (mcpResult) {
+        const currentUserIndex = messagesToSend
+          .map((message) => message.role)
+          .lastIndexOf("user");
+        if (currentUserIndex >= 0) {
+          messagesToSend[currentUserIndex] = {
+            ...messagesToSend[currentUserIndex],
+            content:
+              messagesToSend[currentUserIndex].content +
+              "\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\n" +
+              mcpResult +
+              "\n\nAnswer the user's original question naturally using this result. Do not return the raw JSON unless the user asks for it.",
+          };
+        }
+      }
+
 // Send the message to the LLM using existing ApiService
       console.log("🔍 Sending to LLM:", {
         provider: selectedProvider,
@@ -509,37 +538,14 @@ export const ChatInterface = () => {
         .map((message) => `${message.role}: ${message.content}`)
         .join("\n");
 
-      if (selectedProvider === "ollama" && toolRoute.useMCP && toolRoute.toolName) {
-        const candidateHint =
-          `The deterministic request router identified ${toolRoute.toolName} as the relevant function. ` +
-          `Suggested arguments from the request context: ${JSON.stringify(toolRoute.arguments ?? {})}. ` +
-          "Use the matching native function tool when it fits the user's request; the tool result is authoritative.";
-        const firstSystemIndex = messagesToSend.findIndex(
-          (message) => message.role === "system",
-        );
-
-        if (firstSystemIndex >= 0) {
-          messagesToSend[firstSystemIndex] = {
-            ...messagesToSend[firstSystemIndex],
-            content: `${messagesToSend[firstSystemIndex].content}\n\n${candidateHint}`,
-          };
-        } else {
-          messagesToSend.unshift({ role: "system", content: candidateHint });
-        }
-      }
-
-      await Promise.race([
-        mcpService.ready,
-        new Promise((resolve) => setTimeout(resolve, 1500)),
-      ]);
-
+      // A deterministic route has already executed above. Use native model
+      // tool calling only when no exact deterministic route matched.
       const modelTools =
-        selectedProvider === "ollama"
+        selectedProvider === "ollama" && !toolRoute.useMCP
           ? await mcpService.getModelToolsForMessage(
               `${recentContext}\nuser: ${userInput}`,
               ollamaBaseUrl,
               5,
-              preferredToolNames,
             )
           : [];
       const response = await apiService.sendMessage({
