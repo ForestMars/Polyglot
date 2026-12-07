@@ -1,4 +1,5 @@
 // src/services/messageRouter.ts
+import { mcpService } from "@/services/mcpService";
 interface MessageRoute {
   useMCP: boolean;
   toolName?: string;
@@ -18,8 +19,8 @@ export class MessageRouter {
   ): Promise<MessageRoute> {
     const lowerMessage = message.toLowerCase();
 
-    // Deterministic routing narrows the candidate set; the model still makes
-    // the native function call with the discovered schema.
+    // Exact deterministic matches are dispatched directly. The model then
+    // synthesizes a response from the authoritative MCP result.
     const asksForGitHubIssueListOrCount =
       /\bgithub\b/.test(lowerMessage) &&
       /\bissues?\b/.test(lowerMessage) &&
@@ -95,6 +96,31 @@ export class MessageRouter {
     }
 
     return { useMCP: false };
+  }
+
+  async executeRoute(route: MessageRoute): Promise<string | null> {
+    if (!route.useMCP || !route.toolName || !route.serverName) {
+      return null;
+    }
+
+    try {
+      return await mcpService.callTool(
+        route.toolName,
+        route.serverName,
+        route.arguments ?? {},
+      );
+    } catch (error) {
+      console.error("[MessageRouter] MCP route failed:", error);
+
+      // An explicit GitHub issue query must never degrade into a model guess.
+      if (route.toolName === "github.search_issues") {
+        throw error;
+      }
+
+      // Date/time questions may still be answered by the configured model if
+      // the MCP tool is temporarily unavailable.
+      return null;
+    }
   }
 
 }
