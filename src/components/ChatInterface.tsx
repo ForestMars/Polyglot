@@ -396,7 +396,7 @@ export const ChatInterface = () => {
 
       messagesToSend.push({ role: "user", content: userInput });
 
-      // MCP system-prompt injection is handled centrally by ApiService (cached at initialization).
+      // MCP tool schemas are selected at send time and sent as native function definitions.
 
       if (FORCE_ENABLE_RAG || enableRAG) {
         console.log("🔍 RAG is enabled, querying for context...");
