@@ -525,6 +525,9 @@ export const ChatInterface = () => {
         apiKey,
         baseUrl:
           selectedProvider === "ollama" ? "http://localhost:11434" : undefined,
+        // Direct MCP routes already supplied authoritative tool output above.
+        // Do not prepend all 65 tool schemas to this synthesis-only request.
+        includeMcpSystemPrompt: mcpResult === null,
       });
 
       // Calculate thinking time
