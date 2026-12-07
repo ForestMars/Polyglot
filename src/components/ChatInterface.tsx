@@ -507,7 +507,7 @@ export const ChatInterface = () => {
         .map((message) => `${message.role}: ${message.content}`)
         .join("\n");
 
-      if (toolRoute.useMCP && toolRoute.toolName) {
+      if (selectedProvider === "ollama" && toolRoute.useMCP && toolRoute.toolName) {
         const lastUserIndex = messagesToSend.map((message) => message.role).lastIndexOf("user");
         if (lastUserIndex >= 0) {
           messagesToSend.splice(lastUserIndex, 0, {
