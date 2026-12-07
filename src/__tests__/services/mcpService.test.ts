@@ -259,8 +259,8 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     );
     const functionNames = tools.map((tool) => tool.function.name);
 
-    expect(tools).toHaveLength(2);
-    expect(new Set(functionNames).size).toBe(2);
+    expect(tools).toHaveLength(4);
+    expect(new Set(functionNames).size).toBe(4);
 
     await Promise.all(
       functionNames.map((functionName) =>
