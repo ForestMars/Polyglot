@@ -78,6 +78,39 @@ describe('MessageRouter', () => {
     ).rejects.toBe(error);
   });
 
+  it('resolves "list them all" from the preceding open GitHub issue-count turn', async () => {
+    callTool.mockResolvedValue('{"total":18,"issues":[{"number":1,"title":"Example"}]}');
+
+    const history = [
+      { role: 'user', content: 'How many open GitHub issues do we have?' },
+      { role: 'assistant', content: 'Currently, we have 18 open issues in GitHub.' },
+    ];
+
+    const result = await router.handleMessage('Can you please list them all', history);
+
+    expect(result).toContain('"total":18');
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(callTool).toHaveBeenCalledWith(
+      'github.search_issues',
+      'devo-toolserver',
+      { query: '', state: 'open' },
+    );
+  });
+
+  it('does not resolve a GitHub issue follow-up after the conversation has changed topics', async () => {
+    const history = [
+      { role: 'user', content: 'How many open GitHub issues do we have?' },
+      { role: 'assistant', content: 'Currently, we have 18 open issues in GitHub.' },
+      { role: 'user', content: 'What day is it?' },
+      { role: 'assistant', content: 'Today is Monday.' },
+    ];
+
+    const result = await router.handleMessage('Can you please list them all', history);
+
+    expect(result).toBeNull();
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
   it('leaves ordinary messages on the model path', async () => {
     const result = await router.handleMessage('Explain eventual coherence');
 
