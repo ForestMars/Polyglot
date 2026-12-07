@@ -464,7 +464,7 @@ getToolsAsSystemPrompt(): string {
     const text = result.content
       .filter((item: any) => item?.type === "text" && typeof item.text === "string")
       .map((item: any) => item.text)
-      .join("\\n");
+      .join("\n");
     if (text) return text;
     return result.structuredContent ? JSON.stringify(result.structuredContent) : null;
   }
