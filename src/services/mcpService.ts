@@ -253,8 +253,8 @@ class McpService {
     );
 
     for (const tool of sortedTools) {
-      const server = tool.server.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-      const name = tool.name.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+      const server = tool.server.toLowerCase().replace(/[^a-z0-9_]/g, "_");
+      const name = tool.name.toLowerCase().replace(/[^a-z0-9_]/g, "_");
       const baseName = `mcp_${server}_${name}`.slice(0, 64);
       let functionName = baseName;
       let suffix = 1;
