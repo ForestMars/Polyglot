@@ -522,11 +522,11 @@ export const ChatInterface = () => {
       const recentContext = messages
         .slice(-6)
         .map((message) => `${message.role}: ${message.content}`)
-        .join("\\n");
+        .join("\n");
       const modelTools =
         selectedProvider === "ollama" && mcpResult === null
           ? await mcpService.getModelToolsForMessage(
-              `${recentContext}\\nuser: ${userInput}`,
+              `${recentContext}\nuser: ${userInput}`,
               settings?.ollamaBaseUrl || "http://localhost:11434",
             )
           : [];
