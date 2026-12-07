@@ -333,11 +333,6 @@ export const ChatInterface = () => {
     try {
       setIsLoading(true);
 
-      // Route eligible date/time questions through Devo's native MCP tool.
-      // The result is context for the model; it is not itself the chat answer.
-      console.log("🔍 About to call messageRouter.handleMessage() with:", userInput);
-      mcpResult = await messageRouter.handleMessage(userInput);
-      console.log("🔍 messageRouter returned:", mcpResult);
       // Create new conversation if needed
       // ONLY execute persistence logic if NOT private
       if (!currentIsPrivate) {
@@ -360,6 +355,13 @@ export const ChatInterface = () => {
           await conversationState.addMessage(userMessage);
         }
       }
+
+      // Route eligible date/time questions through Devo's native MCP tool only
+      // after the user's message has been added to the local conversation.
+      // The result becomes context for the model, not the chat answer itself.
+      console.log("🔍 About to call messageRouter.handleMessage() with:", userInput);
+      mcpResult = await messageRouter.handleMessage(userInput);
+      console.log("🔍 messageRouter returned:", mcpResult);
 
       // Create the assistant message placeholder
       const assistantMessage: Message = {
