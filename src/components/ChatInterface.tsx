@@ -310,37 +310,34 @@ export const ChatInterface = () => {
     console.log("HANDLESENDMESSAGE CALLED WITH:", input);
     console.log("Current settings:", settings);
     const enableRAG = settings?.enableRAG ?? false;
-    if (!input.trim() || !selectedProvider || !selectedModel) return;
+    const userInput = input.trim();
+    if (!userInput || !selectedProvider || !selectedModel) return;
 
-    const currentIsPrivate = isPrivate; // Capture the state before potential early exit
+    const currentIsPrivate = isPrivate;
 
-    // Route eligible date/time questions through Devo's native MCP tool.
-    // The tool result becomes context for the normal model request below; the
-    // model remains responsible for composing the user-facing response.
-    console.log(
-      "🔍 About to call messageRouter.handleMessage() with:",
-      input.trim(),
-    );
-
-    const mcpResult = await messageRouter.handleMessage(input.trim());
-    console.log("🔍 messageRouter returned:", mcpResult);
-
+    // Move the user's message into the transcript immediately. Tool execution
+    // and model generation then happen while the normal loading state is shown.
     const userMessage: Message = {
       id: `msg_${Date.now()}`,
       role: "user",
-      content: input.trim(),
+      content: userInput,
       timestamp: new Date(),
       provider: selectedProvider,
       isPrivate: currentIsPrivate,
     };
-
-    // Add user message to local state
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
 
+    let mcpResult: string | null = null;
     let ragUsed = false;
     try {
       setIsLoading(true);
+
+      // Route eligible date/time questions through Devo's native MCP tool.
+      // The result is context for the model; it is not itself the chat answer.
+      console.log("🔍 About to call messageRouter.handleMessage() with:", userInput);
+      mcpResult = await messageRouter.handleMessage(userInput);
+      console.log("🔍 messageRouter returned:", mcpResult);
       // Create new conversation if needed
       // ONLY execute persistence logic if NOT private
       if (!currentIsPrivate) {
@@ -395,13 +392,13 @@ export const ChatInterface = () => {
         content: msg.content,
       }));
 
-      messagesToSend.push({ role: "user", content: input.trim() });
+      messagesToSend.push({ role: "user", content: userInput });
 
       // MCP system-prompt injection is handled centrally by ApiService (cached at initialization).
 
       if (FORCE_ENABLE_RAG || enableRAG) {
         console.log("🔍 RAG is enabled, querying for context...");
-        const ragRequest = { question: input.trim(), k: 5 };
+        const ragRequest = { question: userInput, k: 5 };
         console.log("🚀 RAG Request:", JSON.stringify(ragRequest, null, 2));
         console.log("🌐 Making request to: http://localhost:3001/query-rag");
 
@@ -451,7 +448,7 @@ export const ChatInterface = () => {
 
               messagesToSend = [
                 { role: "system", content: context },
-                { role: "user", content: input.trim() },
+                { role: "user", content: userInput },
               ];
               ragUsed = true;
 
