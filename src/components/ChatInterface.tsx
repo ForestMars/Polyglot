@@ -558,7 +558,10 @@ export const ChatInterface = () => {
       console.error("Error sending message:", error);
       toast({
         title: "Error",
-        description: "Failed to send message. Check console for details.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to send message. Check console for details.",
         variant: "destructive",
       });
     } finally {
