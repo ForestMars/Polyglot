@@ -1,7 +1,7 @@
 {
   "servers": [
     {
-      "name": "mcp-v2-server",
+      "name": "devo-toolserver",
       "description": "Devo decoupled MCP 2.0 toolserver",
       "url": "http://localhost:8000/mcp",
       "transport": "streamable-http"
