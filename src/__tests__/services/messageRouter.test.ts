@@ -1,10 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  callTool: vi.fn(),
+}));
+
+vi.mock("@/services/mcpService", () => ({
+  mcpService: { callTool: mocks.callTool },
+}));
 import { MessageRouter } from "@/services/messageRouter";
 
 describe("MessageRouter deterministic MCP candidate selection", () => {
   const router = new MessageRouter();
 
-  it("prioritizes day.get for date and time requests without executing it", async () => {
+  it("routes day and time requests to day.get with the caller timezone", async () => {
     const route = await router.routeMessage("What day is it?");
 
     expect(route).toMatchObject({
@@ -15,6 +23,21 @@ describe("MessageRouter deterministic MCP candidate selection", () => {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
       },
     });
+  });
+
+  it("executes a deterministic route directly with its computed arguments", async () => {
+    const route = await router.routeMessage("What day is it?");
+    mocks.callTool.mockResolvedValue("Today is Monday");
+
+    await expect(router.executeRoute(route)).resolves.toBe("Today is Monday");
+
+    expect(mocks.callTool).toHaveBeenCalledWith(
+      "day.get",
+      "devo-toolserver",
+      {
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      },
+    );
   });
 
   it("prioritizes GitHub search for open issue counts", async () => {
