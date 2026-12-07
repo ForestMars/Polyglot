@@ -1,14 +1,21 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
 // src/services/mcpService.ts - Service that manages MCP connections
 interface McpServer {
   name: string;
   description: string;
   url: string;
+  /** Preferred transport. Omitted legacy ws:// URLs continue to use WebSocket. */
+  transport?: "streamable-http" | "websocket";
 }
 
 interface McpTool {
   name: string;
   description: string;
   server: string;
+  /** MCP 2.0 tool metadata, including the complete JSON Schema. */
+  inputSchema?: Record<string, unknown>;
 }
 
 interface ToolExecutionResult {
@@ -22,7 +29,8 @@ interface ToolExecutionResult {
 
 class McpService {
   private servers: McpServer[] = [];
-  private connections: Map<string, WebSocket> = new Map();
+  // WebSocket remains supported for existing deployments until the next tagged release.
+  private connections: Map<string, WebSocket | Client> = new Map();
   private tools: McpTool[] = [];
   private cachedSystemPrompt: string = '';
   private pendingToolDiscovery: Map<string, { resolve: () => void; reject: (error: any) => void }> = new Map();
@@ -260,14 +268,54 @@ Use these tools when they can help answer the user's question.`;
 }
 
   private async connectToServer(server: McpServer): Promise<void> {
+    const transport = server.transport ?? (server.url.startsWith("ws:") || server.url.startsWith("wss:")
+      ? "websocket"
+      : "streamable-http");
+
+    if (transport === "websocket") {
+      console.warn(
+        `[mcpService] WebSocket transport for "${server.name}" is deprecated and will be removed after the next tagged release.`
+      );
+      return this.connectWebSocketToServer(server);
+    }
+
+    const client = new Client(
+      { name: "polyglot", version: "2.0.0" },
+      { capabilities: {} }
+    );
+    const httpTransport = new StreamableHTTPClientTransport(new URL(server.url));
+
+    try {
+      await client.connect(httpTransport);
+      const response = await client.listTools();
+      const serverTools: McpTool[] = response.tools.map((tool) => ({
+        ...tool,
+        server: server.name,
+        // Keep MCP 2.0 inputSchema intact; do not reduce it to a parameter-name list.
+        inputSchema: tool.inputSchema as Record<string, unknown>,
+      }));
+      this.tools.push(...serverTools);
+      this.connections.set(server.name, client);
+      console.log(
+        `🛠️ Received ${serverTools.length} MCP 2.0 tools from ${server.name}:`,
+        serverTools.map((tool) => tool.name)
+      );
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /**
+   * @deprecated Legacy WebSocket JSON-RPC transport. Retained through the next
+   * tagged release for deployments that have not migrated to Streamable HTTP.
+   */
+  private async connectWebSocketToServer(server: McpServer): Promise<void> {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(server.url);
 
-      // Set up tool discovery promise before connection
       const toolDiscoveryPromise = new Promise<void>((resolveTools, rejectTools) => {
         this.pendingToolDiscovery.set(server.name, { resolve: resolveTools, reject: rejectTools });
-
-        // Add timeout for tool discovery
         setTimeout(() => {
           if (this.pendingToolDiscovery.has(server.name)) {
             this.pendingToolDiscovery.delete(server.name);
@@ -277,12 +325,9 @@ Use these tools when they can help answer the user's question.`;
       });
 
       ws.onopen = async () => {
-        console.log(`🟢 WebSocket connection established to ${server.name}`);
+        console.log(`🟢 Legacy WebSocket connection established to ${server.name}`);
         this.connections.set(server.name, ws);
-        console.log(`🔍 Discovering tools from ${server.name}...`);
         this.discoverTools(server.name);
-
-        // Wait for tool discovery to complete
         try {
           await toolDiscoveryPromise;
           resolve();
@@ -292,8 +337,6 @@ Use these tools when they can help answer the user's question.`;
       };
 
       ws.onerror = (error) => {
-        console.error(`🔴 WebSocket connection failed to ${server.name}:`, error);
-        // Clean up pending tool discovery
         if (this.pendingToolDiscovery.has(server.name)) {
           this.pendingToolDiscovery.delete(server.name);
         }
@@ -306,28 +349,27 @@ Use these tools when they can help answer the user's question.`;
     });
   }
 
+  /** @deprecated Legacy WebSocket-only discovery; use Client.listTools for MCP 2.0. */
   private discoverTools(serverName: string) {
-    const ws = this.connections.get(serverName);
-    if (!ws) return;
+    const connection = this.connections.get(serverName);
+    if (!(connection instanceof WebSocket)) return;
 
-    console.log(`📡 Sending tools/list request to ${serverName}...`);
-    ws.send(JSON.stringify({
-      jsonrpc: '2.0',
+    connection.send(JSON.stringify({
+      jsonrpc: "2.0",
       id: 1,
-      method: 'tools/list'
+      method: "tools/list"
     }));
   }
 
+  /** @deprecated Legacy WebSocket JSON-RPC response handler. */
   private handleMessage(serverName: string, message: any) {
     if (message.result?.tools) {
-      const serverTools = message.result.tools.map((tool: any) => ({
+      const serverTools: McpTool[] = message.result.tools.map((tool: any) => ({
         ...tool,
-        server: serverName
+        server: serverName,
+        inputSchema: tool.inputSchema,
       }));
-      console.log(`🛠️ Received ${serverTools.length} tools from ${serverName}:`, serverTools.map(t => t.name));
       this.tools.push(...serverTools);
-
-      // Resolve the tool discovery promise
       const pending = this.pendingToolDiscovery.get(serverName);
       if (pending) {
         this.pendingToolDiscovery.delete(serverName);
@@ -335,48 +377,69 @@ Use these tools when they can help answer the user's question.`;
       }
     }
 
-    // Handle errors
     if (message.error) {
-      console.error(`❌ Error from ${serverName}:`, message.error);
       const pending = this.pendingToolDiscovery.get(serverName);
       if (pending) {
         this.pendingToolDiscovery.delete(serverName);
-        pending.reject(new Error(message.error.message || 'Unknown MCP error'));
+        pending.reject(new Error(message.error.message || "Unknown MCP error"));
       }
     }
   }
 
-  async callTool(toolName: string, serverName: string, args = {}): Promise<string | null> {
-    const ws = this.connections.get(serverName);
-    if (!ws) {
-      console.error(`❌ No connection to server ${serverName} for tool ${toolName}`);
-      console.error('the server is ${serverName} with ${args}');
-      return null;
+  async callTool(toolName: string, serverName: string, args: Record<string, unknown> = {}): Promise<string | null> {
+    const connection = this.connections.get(serverName);
+    if (!connection) {
+      throw new Error(`No connection to MCP server "${serverName}" for tool "${toolName}"`);
     }
 
     console.log(`🔧 Calling tool ${toolName} on ${serverName} with args:`, args);
 
-    return new Promise((resolve) => {
-      const id = Date.now();
+    if (connection instanceof Client) {
+      const result = await connection.callTool({ name: toolName, arguments: args });
+      if (result.isError) {
+        throw new Error(this.getTextFromToolResult(result) || `MCP tool ${toolName} failed`);
+      }
+      return this.getTextFromToolResult(result);
+    }
 
+    // Legacy WebSocket JSON-RPC execution path; retained until the next tagged release.
+    return new Promise((resolve, reject) => {
+      const id = Date.now();
       const handler = (event: MessageEvent) => {
-        const msg = JSON.parse(event.data);
-        if (msg.id === id) {
-          ws.removeEventListener('message', handler);
-          const result = msg.result?.content?.[0]?.text || null;
-          console.log(`✨ Tool ${toolName} result:`, result);
-          resolve(result);
+        let message: any;
+        try {
+          message = JSON.parse(event.data);
+        } catch (error) {
+          connection.removeEventListener("message", handler);
+          reject(error);
+          return;
         }
+        if (message.id !== id) return;
+        connection.removeEventListener("message", handler);
+        if (message.error) {
+          reject(new Error(message.error.message || "MCP tool call failed"));
+          return;
+        }
+        resolve(this.getTextFromToolResult(message.result));
       };
 
-      ws.addEventListener('message', handler);
-      ws.send(JSON.stringify({
-        jsonrpc: '2.0',
+      connection.addEventListener("message", handler);
+      connection.send(JSON.stringify({
+        jsonrpc: "2.0",
         id,
-        method: 'tools/call',
+        method: "tools/call",
         params: { name: toolName, arguments: args }
       }));
     });
+  }
+
+  private getTextFromToolResult(result: any): string | null {
+    if (!result || !Array.isArray(result.content)) return null;
+    const text = result.content
+      .filter((item: any) => item?.type === "text" && typeof item.text === "string")
+      .map((item: any) => item.text)
+      .join("\\n");
+    return text || null;
   }
 
   getAvailableTools(): McpTool[] {
