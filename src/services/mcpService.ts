@@ -38,15 +38,6 @@ interface ToolDocument {
   text: string;
 }
 
-interface ToolExecutionResult {
-  executed: boolean;
-  originalContent: string;
-  // Raw outcome of the call, for the caller to feed back to the model.
-  toolName?: string;
-  toolResultMessage?: string;
-  error?: string;
-}
-
 class McpService {
   private servers: McpServer[] = [];
   // WebSocket remains supported for existing deployments until the next tagged release.
@@ -134,116 +125,6 @@ class McpService {
     this.embeddingCache.clear();
 
     try { this._resolveReady?.(); } catch {};
-  }
-
-  /**
-   * Detects a tool_code block in model output and executes it.
-   * Returns the raw outcome in `toolResultMessage`. The caller appends that to the
-   * conversation and asks the model for its reply, so the model writes the confirmation.
-   */
-  async detectAndExecuteTool(content: string): Promise<ToolExecutionResult> {
-    // MCP 2.0 generic tool invocation. Tool names remain dotted and schemas are
-    // supplied to the model in getToolsAsSystemPrompt().
-    const genericBlock = content.match(/```tool_code\s*\n([\s\S]*?)\n```/);
-    if (genericBlock) {
-      try {
-        const request = JSON.parse(genericBlock[1]);
-        if (request && typeof request.tool === "string" && typeof request.server === "string" &&
-            request.arguments && typeof request.arguments === "object" && !Array.isArray(request.arguments)) {
-          const registered = this.tools.find((tool) => tool.name === request.tool && tool.server === request.server);
-          if (!registered) throw new Error('Tool "' + request.tool + '" is not registered on server "' + request.server + '"');
-          const result = await this.callTool(registered.name, registered.server, request.arguments as Record<string, unknown>);
-          return {
-            executed: true,
-            originalContent: content,
-            toolName: registered.name,
-            toolResultMessage: 'Tool result for ' + registered.name + ' from ' + registered.server + ': ' + (result ?? "(no text content returned)")
-          };
-        }
-      } catch (error) {
-        if (genericBlock[1].trim().startsWith("{")) {
-          return { executed: false, originalContent: content, error: String(error), toolResultMessage: "MCP tool invocation failed: " + String(error) };
-        }
-      }
-    }
-
-    // Deprecated send_email(...) syntax remains supported through the next tagged release.
-    // Try to match array format first
-    let toolCallMatch = content.match(/```tool_code\s*\n\s*send_email\(to=\[(.*?)\],\s*subject="([^"]+)"(?:,\s*body="([^"]+)")?\)\s*\n\s*```/s);
-    let to: string | string[] | undefined;
-    let subject: string | undefined;
-    let body: string | undefined;
-
-    if (toolCallMatch) {
-      to = toolCallMatch[1].split(',').map(email => email.trim().replace(/['"]/g, ''));
-      subject = toolCallMatch[2];
-      body = toolCallMatch[3];
-    } else {
-      // Try string format
-      toolCallMatch = content.match(/```tool_code\s*\n\s*send_email\(to="([^"]+)",\s*subject="([^"]+)"(?:,\s*body="([^"]+)")?\)\s*\n\s*```/s);
-      if (toolCallMatch) {
-        [, to, subject, body] = toolCallMatch;
-      }
-    }
-
-    if (!to || !subject) {
-      return { executed: false, originalContent: content };
-    }
-
-    const toolName = 'send_email';
-    const args = { to, subject, body: body || '(No message body)' };
-    console.log('[mcpService] Detected tool call: send_email', args);
-
-    const emailServer = this.servers.find(server => server.name === 'email-tool');
-
-    if (!emailServer) {
-      console.error('[mcpService] MCP server "email-tool" is missing from config');
-      return {
-        executed: false,
-        originalContent: content,
-        toolName,
-        error: 'MCP server "email-tool" is not configured',
-        toolResultMessage: `Tool result for send_email: FAILED. The MCP server "email-tool" is not configured. No email was sent.`
-      };
-    }
-
-    if (!this.connections.has(emailServer.name)) {
-      console.error(`[mcpService] No active connection to "${emailServer.name}"`);
-      return {
-        executed: false,
-        originalContent: content,
-        toolName,
-        error: `MCP server "${emailServer.name}" is not connected`,
-        toolResultMessage: `Tool result for send_email: FAILED. The MCP server "${emailServer.name}" is not connected. No email was sent.`
-      };
-    }
-
-    try {
-      const serverResult = await this.callTool(toolName, emailServer.name, args);
-      console.log('[mcpService] send_email server result:', serverResult);
-
-      const detail = serverResult
-        ? `Server response: ${serverResult}`
-        : 'The server returned no content, which it also does on a normal successful send.';
-
-      return {
-        executed: true,
-        originalContent: content,
-        toolName,
-        toolResultMessage:
-          `Tool result for send_email: the call completed without error. ` +
-          `Recipient: ${Array.isArray(to) ? to.join(', ') : to}. Subject: "${subject}". ${detail}`
-      };
-    } catch (error) {
-      console.error('[mcpService] Tool execution failed:', error);
-      return {
-        executed: false,
-        originalContent: content,
-        toolName,
-        error: String(error),
-        toolResultMessage: `Tool result for send_email: FAILED with error: ${String(error)}. No email was sent.`
-      };
-    }
   }
 
   /**
@@ -443,11 +324,6 @@ class McpService {
     }
     const result = await this.callTool(tool.name, tool.server, argumentsValue);
     return result ?? "(tool returned no content)";
-  }
-
-  /** @deprecated Models now receive per-request native function definitions. */
-  getCachedSystemPrompt(): string {
-    return "";
   }
 
   private async connectToServer(server: McpServer): Promise<void> {
