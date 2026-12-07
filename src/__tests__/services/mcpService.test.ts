@@ -51,6 +51,16 @@ vi.mock("@modelcontextprotocol/sdk/client/index.js", () => {
           description: "Read the second collision fixture",
           inputSchema: { type: "object", properties: {} },
         },
+        {
+          name: `get_${"x".repeat(50)}_read`,
+          description: "Read the first long-name collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
+        {
+          name: `get_${"x".repeat(50)}_read_other`,
+          description: "Read the second long-name collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
         ...[
           "grafana.dashboard_read",
           "grafana.generate_report",
@@ -156,6 +166,8 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
       "github.create_issue",
       "foo.bar_read",
       "foo_bar.read",
+      `get_${"x".repeat(50)}_read`,
+      `get_${"x".repeat(50)}_read_other`,
       "grafana.dashboard_read",
       "grafana.generate_report",
       "grafana.validate_provisioning_file",
@@ -178,6 +190,15 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     await mcpService.initialize();
 
     await expect(mcpService.waitUntilReady(1)).resolves.toBe(true);
+  });
+
+  it("settles readiness when the MCP configuration cannot be fetched", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    vi.mocked(fetch).mockRejectedValue(new Error("MCP config unavailable"));
+
+    await expect(mcpService.initialize()).resolves.toBeUndefined();
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(true);
+    expect(mcpService.getAvailableTools()).toEqual([]);
   });
 
   it("exposes only the semantically relevant read-only tool with its native schema", async () => {
@@ -224,7 +245,12 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     const { mcpService } = await import("@/services/mcpService");
     await mcpService.initialize();
 
-    const originalNames = ["foo.bar_read", "foo_bar.read"];
+    const originalNames = [
+      "foo.bar_read",
+      "foo_bar.read",
+      `get_${"x".repeat(50)}_read`,
+      `get_${"x".repeat(50)}_read_other`,
+    ];
     const tools = await mcpService.getModelToolsForMessage(
       "Read these tools",
       "http://localhost:11434",
