@@ -2,14 +2,15 @@
   "servers": [
     {
       "name": "mcp-v2-server",
-      "description": "Coda 2 MCP server",
-      "url": "ws://localhost:5555"
-    }
-    ,
+      "description": "Devo decoupled MCP 2.0 toolserver",
+      "url": "http://localhost:8000/mcp",
+      "transport": "streamable-http"
+    },
     {
       "name": "email-tool",
       "description": "Local email tool (Gmail)",
-      "url": "ws://localhost:9002"
+      "url": "ws://localhost:9002",
+      "transport": "websocket"
     }
   ]
 }
