@@ -74,7 +74,7 @@ export class ApiService {
   }
 
   async sendMessage(request: ChatRequest): Promise<ChatResponse> {
-    let { provider, model, messages, baseUrl } = request;
+    const { provider, model, messages, baseUrl } = request;
 
     // @TODO Move configuration into declarative yaml. 
     try {
@@ -426,11 +426,12 @@ export class ApiService {
     baseUrl?: string,
   ): Promise<boolean> {
     switch (provider) {
-      case "ollama":
+      case "ollama": {
         const ollamaService = baseUrl
           ? new OllamaService(baseUrl)
           : this.ollamaService;
         return await ollamaService.healthCheck();
+      }
       case "ovenrouter":
         return await new OvenRouterService(baseUrl).healthCheck();
       case "openai":
