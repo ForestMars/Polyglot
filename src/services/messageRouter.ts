@@ -8,8 +8,16 @@ interface MessageRoute {
   arguments?: Record<string, unknown>;
 }
 
+interface ConversationTurn {
+  role: string;
+  content: string;
+}
+
 export class MessageRouter {
-  async routeMessage(message: string): Promise<MessageRoute> {
+  async routeMessage(
+    message: string,
+    history: ConversationTurn[] = [],
+  ): Promise<MessageRoute> {
     const lowerMessage = message.toLowerCase();
 
     // GitHub repository issue counts and listings have a deterministic native
@@ -39,6 +47,40 @@ export class MessageRouter {
       };
     }
 
+    // Resolve short follow-ups against the immediately preceding GitHub issue
+    // exchange. "List them all" means all issues in the previously requested
+    // state; "all" must not silently change an open-only request to state=all.
+    const asksForReferentialIssueList =
+      /\b(list|show|display|enumerate|print)\b/.test(lowerMessage) &&
+      /\b(them|those|these)\b/.test(lowerMessage);
+
+    if (asksForReferentialIssueList) {
+      const lastUserIndex = history.map((turn) => turn.role).lastIndexOf("user");
+      if (lastUserIndex >= 0) {
+        const previousUserText = history[lastUserIndex].content.toLowerCase();
+        const followingAssistantText = history
+          .slice(lastUserIndex + 1)
+          .filter((turn) => turn.role === "assistant")
+          .map((turn) => turn.content.toLowerCase())
+          .join("\\n");
+        const establishedGitHubIssueContext =
+          /\\bissues?\\b/.test(previousUserText) &&
+          (/\\bgithub\\b/.test(previousUserText) ||
+            /\\bgithub\\b/.test(followingAssistantText));
+
+        if (establishedGitHubIssueContext) {
+          const priorStateText = previousUserText + " " + followingAssistantText;
+          const state = /\\bclosed\\b/.test(priorStateText) ? "closed" : "open";
+          return {
+            useMCP: true,
+            toolName: "github.search_issues",
+            serverName: "devo-toolserver",
+            arguments: { query: "", state },
+          };
+        }
+      }
+    }
+
     // Date/time questions use the native day tool exposed by Devo's toolserver.
     if (
       lowerMessage.includes('what day') ||
@@ -58,8 +100,11 @@ export class MessageRouter {
     return { useMCP: false };
   }
 
-  async handleMessage(message: string): Promise<string | null> {
-    const route = await this.routeMessage(message);
+  async handleMessage(
+    message: string,
+    history: ConversationTurn[] = [],
+  ): Promise<string | null> {
+    const route = await this.routeMessage(message, history);
 
     if (!route.useMCP || !route.toolName || !route.serverName) {
       return null;
