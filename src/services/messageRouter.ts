@@ -68,9 +68,16 @@ export class MessageRouter {
         route.arguments ?? {},
       );
     } catch (error) {
-      // Let ChatInterface continue through its normal model path when the MCP
-      // server is unavailable; a failed tool request must not abort messaging.
-      console.error('[MessageRouter] MCP route failed; falling back to model:', error);
+      console.error('[MessageRouter] MCP route failed:', error);
+
+      // An explicit GitHub issue query must never degrade into a model guess.
+      // Let ChatInterface display the error instead of returning an invented count.
+      if (route.toolName === 'github.search_issues') {
+        throw error;
+      }
+
+      // Date/time questions may still be answered by the configured model if
+      // the optional MCP tool is temporarily unavailable.
       return null;
     }
   }
