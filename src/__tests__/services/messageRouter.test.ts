@@ -82,7 +82,7 @@ describe('MessageRouter', () => {
 
     expect(result).toBeNull();
     expect(consoleError).toHaveBeenCalledWith(
-      '[MessageRouter] MCP route failed; falling back to model:',
+      '[MessageRouter] MCP route failed:',
       error,
     );
     consoleError.mockRestore();
