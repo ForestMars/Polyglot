@@ -57,6 +57,15 @@ describe('MessageRouter', () => {
     );
   });
 
+  it('surfaces GitHub lookup failures instead of falling back to a model guess', async () => {
+    const error = new Error('GitHub API error 401: Bad credentials');
+    callTool.mockRejectedValue(error);
+
+    await expect(
+      router.handleMessage('How many open GitHub issues are there?'),
+    ).rejects.toBe(error);
+  });
+
   it('leaves ordinary messages on the model path', async () => {
     const result = await router.handleMessage('Explain eventual coherence');
 
