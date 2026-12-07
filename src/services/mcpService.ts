@@ -281,7 +281,7 @@ class McpService {
       `Server: ${tool.server}`,
       `Description: ${tool.description ?? ""}`,
       `Input schema: ${JSON.stringify(schema)}`,
-    ].join("\\n");
+    ].join("\n");
   }
 
   private async embed(
@@ -624,9 +624,6 @@ class McpService {
     return text || null;
   }
 
-  getAvailableTools(): McpTool[] {
-    return this.tools;
-  }
 }
 
 export const mcpService = new McpService();
