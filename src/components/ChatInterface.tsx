@@ -329,7 +329,6 @@ export const ChatInterface = () => {
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
 
-    let mcpResult: string | null = null;
     let ragUsed = false;
     try {
       setIsLoading(true);
@@ -357,12 +356,12 @@ export const ChatInterface = () => {
         }
       }
 
-      // Route eligible date/time questions through Devo's native MCP tool only
-      // after the user's message has been added to the local conversation.
-      // The result becomes context for the model, not the chat answer itself.
-      console.log("🔍 About to call messageRouter.handleMessage() with:", userInput);
-      mcpResult = await messageRouter.handleMessage(userInput, messages);
-      console.log("🔍 messageRouter returned:", mcpResult);
+      // Deterministic routing narrows candidates; the model still makes
+      // the native function call and generates its arguments.
+      const toolRoute = await messageRouter.routeMessage(userInput, messages);
+      const preferredToolNames =
+        toolRoute.useMCP && toolRoute.toolName ? [toolRoute.toolName] : [];
+      console.log("[chat] Deterministic MCP candidate hint:", toolRoute);
 
       // Create the assistant message placeholder
       const assistantMessage: Message = {
@@ -487,24 +486,7 @@ export const ChatInterface = () => {
       }
       // === End RAG integration ===
 
-      // Keep the user's original message intact in the UI and chat history.
-      // Add the MCP result only to the model request so the selected model can
-      // turn structured tool output into a natural-language answer.
-      if (mcpResult) {
-        const currentUserIndex = messagesToSend.map((message) => message.role).lastIndexOf("user");
-        if (currentUserIndex >= 0) {
-          messagesToSend[currentUserIndex] = {
-            ...messagesToSend[currentUserIndex],
-            content:
-              messagesToSend[currentUserIndex].content +
-              "\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\n" +
-              mcpResult +
-              "\n\nAnswer the user's original question naturally using this result. Do not return the raw JSON unless the user asks for it.",
-          };
-        }
-      }
-
-      // Send the message to the LLM using existing ApiService
+// Send the message to the LLM using existing ApiService
       console.log("🔍 Sending to LLM:", {
         provider: selectedProvider,
         model: selectedModel,
@@ -519,15 +501,37 @@ export const ChatInterface = () => {
 
       const apiKey = settings?.[selectedApiKey] || "";
       const apiService = new ApiService();
+      const ollamaBaseUrl = settings?.ollamaBaseUrl || "http://localhost:11434";
       const recentContext = messages
         .slice(-6)
         .map((message) => `${message.role}: ${message.content}`)
         .join("\n");
+
+      if (toolRoute.useMCP && toolRoute.toolName) {
+        const lastUserIndex = messagesToSend.map((message) => message.role).lastIndexOf("user");
+        if (lastUserIndex >= 0) {
+          messagesToSend.splice(lastUserIndex, 0, {
+            role: "system",
+            content:
+              `The deterministic request router identified ${toolRoute.toolName} as the relevant function. ` +
+              `Suggested arguments from the request context: ${JSON.stringify(toolRoute.arguments ?? {})}. ` +
+              "Use the matching native function tool when it fits the user's request; the tool result is authoritative.",
+          });
+        }
+      }
+
+      await Promise.race([
+        mcpService.ready,
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+
       const modelTools =
-        selectedProvider === "ollama" && mcpResult === null
+        selectedProvider === "ollama"
           ? await mcpService.getModelToolsForMessage(
               `${recentContext}\nuser: ${userInput}`,
-              settings?.ollamaBaseUrl || "http://localhost:11434",
+              ollamaBaseUrl,
+              5,
+              preferredToolNames,
             )
           : [];
       const response = await apiService.sendMessage({
@@ -535,10 +539,8 @@ export const ChatInterface = () => {
         model: selectedModel,
         messages: messagesToSend,
         apiKey,
-        baseUrl:
-          selectedProvider === "ollama" ? "http://localhost:11434" : undefined,
-        // The model receives only request-specific native function definitions.
-        // Deterministic MCP routes already executed, so they need no further tools.
+        baseUrl: selectedProvider === "ollama" ? ollamaBaseUrl : undefined,
+        // Only request-specific native function definitions reach Ollama.
         tools: modelTools,
       });
 
