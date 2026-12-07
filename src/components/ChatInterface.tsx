@@ -13,6 +13,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { ApiService } from "@/services/api";
 import { Conversation, Message } from "@/types/conversation";
 import { messageRouter } from "@/services/messageRouter";
+import { mcpService } from "@/services/mcpService";
 import { runRAGPipeline } from "@/services/rag/ragPipeline";
 
 const FORCE_ENABLE_RAG = false;
@@ -518,6 +519,17 @@ export const ChatInterface = () => {
 
       const apiKey = settings?.[selectedApiKey] || "";
       const apiService = new ApiService();
+      const recentContext = messages
+        .slice(-6)
+        .map((message) => `${message.role}: ${message.content}`)
+        .join("\\n");
+      const modelTools =
+        selectedProvider === "ollama" && mcpResult === null
+          ? await mcpService.getModelToolsForMessage(
+              `${recentContext}\\nuser: ${userInput}`,
+              settings?.ollamaBaseUrl || "http://localhost:11434",
+            )
+          : [];
       const response = await apiService.sendMessage({
         provider: selectedProvider,
         model: selectedModel,
@@ -525,9 +537,9 @@ export const ChatInterface = () => {
         apiKey,
         baseUrl:
           selectedProvider === "ollama" ? "http://localhost:11434" : undefined,
-        // Direct MCP routes already supplied authoritative tool output above.
-        // Do not prepend all 65 tool schemas to this synthesis-only request.
-        includeMcpSystemPrompt: mcpResult === null,
+        // The model receives only request-specific native function definitions.
+        // Deterministic MCP routes already executed, so they need no further tools.
+        tools: modelTools,
       });
 
       // Calculate thinking time
