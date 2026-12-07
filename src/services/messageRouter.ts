@@ -21,9 +21,13 @@ export class MessageRouter {
       /\b(count|number|list|show|find|search|how many|what are|display)\b/.test(lowerMessage);
 
     if (asksForGitHubIssueListOrCount) {
-      const state = /\bclosed\b/.test(lowerMessage)
+      const explicitlyOpen = /\bopen\b/.test(lowerMessage);
+      const explicitlyClosed = /\bclosed\b/.test(lowerMessage);
+      const requestsAllStates =
+        /\ball\b/.test(lowerMessage) && !explicitlyOpen && !explicitlyClosed;
+      const state = explicitlyClosed
         ? 'closed'
-        : /\ball\b/.test(lowerMessage)
+        : requestsAllStates
           ? 'all'
           : 'open';
 
