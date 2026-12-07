@@ -93,7 +93,7 @@ export class MessageRouter {
    * @remarks
    * This method does not connect to an MCP server or execute a tool. A caller
    * that receives a matching route must explicitly pass it to
-   * {@link executeRoute} when it intends to dispatch the request.
+   * {@link MessageRouter.executeRoute} when it intends to dispatch the request.
    */
   async routeMessage(
     message: string,
