@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  clients: [] as any[],
+  clients: [] as Array<{ callTool: ReturnType<typeof vi.fn> }>,
 }));
 
 vi.mock("@modelcontextprotocol/sdk/client/index.js", () => {
@@ -212,7 +212,7 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
   it("falls back to lexical tool retrieval when the embedding model is unavailable", async () => {
     const { mcpService } = await import("@/services/mcpService");
     await mcpService.initialize();
-    (global.fetch as any).mockImplementation(async (input: RequestInfo | URL) => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       if (String(input).endsWith("/api/embed")) {
         return { ok: false, status: 404, text: async () => "model not found" } as Response;
       }
