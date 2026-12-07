@@ -22,7 +22,7 @@ import { mcpService } from "@/services/mcpService";
 /**
  * The result of classifying one user message for deterministic MCP dispatch.
  *
- * When {@link useMCP} is `true`, the route identifies the MCP tool and server
+ * When `useMCP` is `true`, the route identifies the MCP tool and server
  * to invoke, together with the arguments derived from the request and its
  * conversation context. When `false`, no deterministic route matched and
  * the caller should continue through its normal model/tool-selection path.
@@ -32,12 +32,12 @@ import { mcpService } from "@/services/mcpService";
  * has already run. Call {@link MessageRouter.executeRoute} to perform the
  * invocation.
  */
-interface MessageRoute {
+export interface MessageRoute {
   /** Whether deterministic routing selected an MCP tool for this request. */
   useMCP: boolean;
-  /** Original MCP tool name, present when {@link useMCP} is `true`. */
+  /** Original MCP tool name, present when `useMCP` is `true`. */
   toolName?: string;
-  /** Name of the configured MCP server that owns {@link toolName}. */
+  /** Name of the configured MCP server that owns `toolName`. */
   serverName?: string;
   /** Arguments derived by the deterministic routing rule. */
   arguments?: Record<string, unknown>;
@@ -47,7 +47,7 @@ interface MessageRoute {
  * A prior conversation turn used to resolve requests that refer to earlier
  * context, such as "list them all" after discussing GitHub issues.
  */
-interface ConversationTurn {
+export interface ConversationTurn {
   /** Conversation role, normally `user`, `assistant`, or `system`. */
   role: string;
   /** Text content of the conversation turn. */
@@ -64,10 +64,10 @@ interface ConversationTurn {
  * @remarks
  * Routing and dispatch are deliberately separate operations:
  *
- * - {@link routeMessage} inspects the current message and optional history and
- *   returns a route without making an MCP request.
- * - {@link executeRoute} invokes the tool identified by a route and applies
- *   the route-specific error policy.
+ * - {@link MessageRouter.routeMessage} inspects the current message and
+ *   optional history and returns a route without making an MCP request.
+ * - {@link MessageRouter.executeRoute} invokes the tool identified by a route
+ *   and applies the route-specific error policy.
  *
  * If no deterministic rule matches, callers should use the ordinary model
  * path, which may select from the request-scoped native tools exposed by
@@ -101,8 +101,8 @@ export class MessageRouter {
   ): Promise<MessageRoute> {
     const lowerMessage = message.toLowerCase();
 
-    // Exact deterministic matches are dispatched directly. The model then
-    // synthesizes a response from the authoritative MCP result.
+    // Exact deterministic matches produce a route for the caller to dispatch.
+    // The model can then synthesize a response from the authoritative result.
     const asksForGitHubIssueListOrCount =
       /\bgithub\b/.test(lowerMessage) &&
       /\bissues?\b/.test(lowerMessage) &&
@@ -181,7 +181,7 @@ export class MessageRouter {
   }
 
   /**
-   * Executes a route previously produced by {@link routeMessage}.
+   * Executes a route previously produced by {@link MessageRouter.routeMessage}.
    *
    * The method invokes the selected tool through the shared MCP service and
    * returns its textual/serialized result for the caller to supply as
