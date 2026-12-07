@@ -41,6 +41,29 @@ vi.mock("@modelcontextprotocol/sdk/client/index.js", () => {
             required: ["title"],
           },
         },
+        {
+          name: "foo.bar_read",
+          description: "Read the first collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
+        {
+          name: "foo_bar.read",
+          description: "Read the second collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
+        ...[
+          "grafana.dashboard_read",
+          "grafana.generate_report",
+          "grafana.validate_provisioning_file",
+          "grafana.render_dashboard",
+          "grafana.suggest_alert",
+          "github.get_or_create_user",
+          "github.list_and_delete_issues",
+        ].map((name) => ({
+          name,
+          description: `Unannotated tool ${name}`,
+          inputSchema: { type: "object", properties: {} },
+        })),
       ],
     });
     callTool = vi.fn().mockImplementation(async ({ name }: { name: string }) => {
@@ -131,11 +154,30 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
       "day.get",
       "github.search_issues",
       "github.create_issue",
+      "foo.bar_read",
+      "foo_bar.read",
+      "grafana.dashboard_read",
+      "grafana.generate_report",
+      "grafana.validate_provisioning_file",
+      "grafana.render_dashboard",
+      "grafana.suggest_alert",
+      "github.get_or_create_user",
+      "github.list_and_delete_issues",
     ]);
     expect(tools[0].inputSchema).toMatchObject({
       type: "object",
       required: ["timezone"],
     });
+  });
+
+  it("bounds readiness waits and reports when initialization has settled", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(false);
+
+    await mcpService.initialize();
+
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(true);
   });
 
   it("exposes only the semantically relevant read-only tool with its native schema", async () => {
@@ -175,6 +217,59 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
 
     expect(tools.map((tool) => tool.function.name)).toEqual([
       "mcp_devo_toolserver_github_search_issues",
+    ]);
+  });
+
+  it("assigns unique function names and dispatches colliding names to the exact MCP tools", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const originalNames = ["foo.bar_read", "foo_bar.read"];
+    const tools = await mcpService.getModelToolsForMessage(
+      "Read these tools",
+      "http://localhost:11434",
+      5,
+      originalNames,
+    );
+    const functionNames = tools.map((tool) => tool.function.name);
+
+    expect(tools).toHaveLength(2);
+    expect(new Set(functionNames).size).toBe(2);
+
+    await Promise.all(
+      functionNames.map((functionName) =>
+        mcpService.callModelTool(functionName, {}, functionNames),
+      ),
+    );
+
+    const calledNames = mocks.clients[0].callTool.mock.calls
+      .map(([request]) => request.name)
+      .sort();
+    expect(calledNames).toEqual([...originalNames].sort());
+  });
+
+  it("uses a narrow read-only fallback for unannotated tools", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const candidates = [
+      "grafana.dashboard_read",
+      "grafana.generate_report",
+      "grafana.validate_provisioning_file",
+      "grafana.render_dashboard",
+      "grafana.suggest_alert",
+      "github.get_or_create_user",
+      "github.list_and_delete_issues",
+    ];
+    const tools = await mcpService.getModelToolsForMessage(
+      "Read the dashboard",
+      "http://localhost:11434",
+      5,
+      candidates,
+    );
+
+    expect(tools.map((tool) => tool.function.name)).toEqual([
+      "mcp_devo_toolserver_grafana_dashboard_read",
     ]);
   });
 
