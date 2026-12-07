@@ -104,15 +104,15 @@ export class MessageRouter {
     // Exact deterministic matches are dispatched directly. The model then
     // synthesizes a response from the authoritative MCP result.
     const asksForGitHubIssueListOrCount =
-      /\\bgithub\\b/.test(lowerMessage) &&
-      /\\bissues?\\b/.test(lowerMessage) &&
-      /\\b(count|number|list|show|find|search|how many|what are|display)\\b/.test(lowerMessage);
+      /\bgithub\b/.test(lowerMessage) &&
+      /\bissues?\b/.test(lowerMessage) &&
+      /\b(count|number|list|show|find|search|how many|what are|display)\b/.test(lowerMessage);
 
     if (asksForGitHubIssueListOrCount) {
-      const explicitlyOpen = /\\bopen\\b/.test(lowerMessage);
-      const explicitlyClosed = /\\bclosed\\b/.test(lowerMessage);
+      const explicitlyOpen = /\bopen\b/.test(lowerMessage);
+      const explicitlyClosed = /\bclosed\b/.test(lowerMessage);
       const requestsAllStates =
-        /\\ball\\b/.test(lowerMessage) && !explicitlyOpen && !explicitlyClosed;
+        /\ball\b/.test(lowerMessage) && !explicitlyOpen && !explicitlyClosed;
       const state = explicitlyClosed
         ? 'closed'
         : requestsAllStates
@@ -131,8 +131,8 @@ export class MessageRouter {
     // exchange. "List them all" means all issues in the previously requested
     // state; "all" must not silently change an open-only request to state=all.
     const asksForReferentialIssueList =
-      /\\b(list|show|display|enumerate|print)\\b/.test(lowerMessage) &&
-      /\\b(them|those|these)\\b/.test(lowerMessage);
+      /\b(list|show|display|enumerate|print)\b/.test(lowerMessage) &&
+      /\b(them|those|these)\b/.test(lowerMessage);
 
     if (asksForReferentialIssueList) {
       const lastUserIndex = history.map((turn) => turn.role).lastIndexOf("user");
@@ -142,15 +142,15 @@ export class MessageRouter {
           .slice(lastUserIndex + 1)
           .filter((turn) => turn.role === "assistant")
           .map((turn) => turn.content.toLowerCase())
-          .join("\\n");
+          .join("\n");
         const establishedGitHubIssueContext =
-          /\\bissues?\\b/.test(previousUserText) &&
-          (/\\bgithub\\b/.test(previousUserText) ||
-            /\\bgithub\\b/.test(followingAssistantText));
+          /\bissues?\b/.test(previousUserText) &&
+          (/\bgithub\b/.test(previousUserText) ||
+            /\bgithub\b/.test(followingAssistantText));
 
         if (establishedGitHubIssueContext) {
           const priorStateText = previousUserText + " " + followingAssistantText;
-          const state = /\\bclosed\\b/.test(priorStateText) ? "closed" : "open";
+          const state = /\bclosed\b/.test(priorStateText) ? "closed" : "open";
           return {
             useMCP: true,
             toolName: "github.search_issues",
