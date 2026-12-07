@@ -364,10 +364,17 @@ export const ChatInterface = () => {
       const toolRoute = await messageRouter.routeMessage(userInput, messages);
       console.log("[chat] Deterministic MCP route:", toolRoute);
 
-      await Promise.race([
-        mcpService.ready,
-        new Promise((resolve) => setTimeout(resolve, 1500)),
-      ]);
+      if (toolRoute.useMCP) {
+        // A deterministic tool call must wait until the MCP catalog and
+        // server connection have finished initialization before execution.
+        await mcpService.ready;
+      } else {
+        // Keep semantic candidate discovery bounded for ordinary requests.
+        await Promise.race([
+          mcpService.ready,
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
 
       const mcpResult = toolRoute.useMCP
         ? await messageRouter.executeRoute(toolRoute)
