@@ -289,7 +289,7 @@ class McpService {
     baseUrl: string,
     model = "nomic-embed-text",
   ): Promise<number[][]> {
-    const response = await fetch(`${baseUrl.replace(/\\/$/, "")}/api/embed`, {
+    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/api/embed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, input, truncate: true, keep_alive: "10m" }),
