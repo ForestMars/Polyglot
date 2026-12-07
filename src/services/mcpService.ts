@@ -282,7 +282,7 @@ getToolsAsSystemPrompt(): string {
     inputSchema: tool.inputSchema ?? {},
   }));
   const example = JSON.stringify({
-    server: "mcp-v2-server",
+    server: "devo-toolserver",
     tool: "github.search_issues",
     arguments: { query: "example" },
   });
