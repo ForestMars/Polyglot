@@ -348,6 +348,7 @@ class McpService {
     message: string,
     baseUrl = "http://localhost:11434",
     limit = 5,
+    preferredToolNames: string[] = [],
   ): Promise<OllamaFunctionTool[]> {
     if (!message.trim()) return [];
 
@@ -362,41 +363,55 @@ class McpService {
     if (documents.length === 0) return [];
 
     let selected: ToolDocument[] = [];
-    const cacheKey = `${baseUrl}::nomic-embed-text::${documents.map((d) => d.functionName).join("|")}`;
+    const hinted = documents.filter((document) =>
+      preferredToolNames.includes(document.tool.name),
+    );
 
-    try {
-      let documentEmbeddings = this.embeddingCache.get(cacheKey);
-      if (!documentEmbeddings) {
-        documentEmbeddings = this.embed(
-          documents.map((document) => document.text),
-          baseUrl,
-        ).catch((error) => {
-          this.embeddingCache.delete(cacheKey);
-          throw error;
-        });
-        this.embeddingCache.set(cacheKey, documentEmbeddings);
+    if (hinted.length > 0) {
+      // Rules nominate exact candidates, but the model still chooses whether
+      // to call them and generates the actual function arguments.
+      selected = hinted.slice(0, limit);
+    } else {
+      const cacheKey = `${baseUrl}::nomic-embed-text::${documents.map((d) => d.functionName).join("|")}`;
+
+      try {
+        let documentEmbeddings = this.embeddingCache.get(cacheKey);
+        if (!documentEmbeddings) {
+          documentEmbeddings = this.embed(
+            documents.map((document) => document.text),
+            baseUrl,
+          ).catch((error) => {
+            this.embeddingCache.delete(cacheKey);
+            throw error;
+          });
+          this.embeddingCache.set(cacheKey, documentEmbeddings);
+        }
+
+        const [vectors, queryVectors] = await Promise.all([
+          documentEmbeddings,
+          this.embed(message, baseUrl),
+        ]);
+        const queryVector = queryVectors[0];
+        selected = documents
+          .map((document, index) => ({
+            document,
+            score: this.cosineSimilarity(queryVector, vectors[index] ?? []),
+          }))
+          .filter((entry) => entry.score >= 0.18)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, Math.min(Math.max(limit, 1), 5))
+          .map((entry) => entry.document);
+      } catch (error) {
+        console.warn(
+          "[mcpService] Semantic tool retrieval unavailable; using lexical fallback:",
+          error,
+        );
       }
 
-      const [vectors, queryVectors] = await Promise.all([
-        documentEmbeddings,
-        this.embed(message, baseUrl),
-      ]);
-      const queryVector = queryVectors[0];
-      selected = documents
-        .map((document, index) => ({
-          document,
-          score: this.cosineSimilarity(queryVector, vectors[index] ?? []),
-        }))
-        .filter((entry) => entry.score >= 0.18)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, limit)
-        .map((entry) => entry.document);
-    } catch (error) {
-      console.warn(
-        "[mcpService] Semantic tool retrieval unavailable; using lexical fallback:",
-        error,
-      );
-      selected = this.lexicalRank(message, documents).slice(0, limit);
+      if (selected.length === 0) {
+        selected = this.lexicalRank(message, documents)
+          .slice(0, Math.min(Math.max(limit, 1), 5));
+      }
     }
 
     console.info(
