@@ -1,135 +1,85 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from "vitest";
+import { MessageRouter } from "@/services/messageRouter";
 
-const { callTool } = vi.hoisted(() => ({
-  callTool: vi.fn(),
-}));
-
-vi.mock('@/services/mcpService', () => ({
-  mcpService: { callTool },
-}));
-
-import { MessageRouter } from '@/services/messageRouter';
-
-describe('MessageRouter', () => {
+describe("MessageRouter deterministic MCP candidate selection", () => {
   const router = new MessageRouter();
 
-  beforeEach(() => {
-    callTool.mockReset();
+  it("prioritizes day.get for date and time requests without executing it", async () => {
+    const route = await router.routeMessage("What day is it?");
+
+    expect(route).toMatchObject({
+      useMCP: true,
+      toolName: "day.get",
+      serverName: "devo-toolserver",
+      arguments: {
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      },
+    });
   });
 
-  it('routes date questions to day.get on the Devo toolserver with the client timezone', async () => {
-    callTool.mockResolvedValue('Today is Monday');
+  it("prioritizes GitHub search for open issue counts", async () => {
+    const route = await router.routeMessage("How many open GitHub issues are there?");
 
-    const result = await router.handleMessage('What day is it?');
-
-    expect(result).toBe('Today is Monday');
-    expect(callTool).toHaveBeenCalledTimes(1);
-    expect(callTool).toHaveBeenCalledWith(
-      'day.get',
-      'devo-toolserver',
-      { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' },
-    );
+    expect(route).toMatchObject({
+      useMCP: true,
+      toolName: "github.search_issues",
+      serverName: "devo-toolserver",
+      arguments: { query: "", state: "open" },
+    });
   });
 
-  it('routes GitHub open-issue counts directly to the Devo GitHub tool', async () => {
-    callTool.mockResolvedValue('{"total":12,"issues":[]}');
+  it("prioritizes the issue search tool for closed issue listings", async () => {
+    const route = await router.routeMessage("List all closed GitHub issues");
 
-    const result = await router.handleMessage('How many open GitHub issues are there?');
-
-    expect(result).toBe('{"total":12,"issues":[]}');
-    expect(callTool).toHaveBeenCalledTimes(1);
-    expect(callTool).toHaveBeenCalledWith(
-      'github.search_issues',
-      'devo-toolserver',
-      { query: '', state: 'open' },
-    );
+    expect(route).toMatchObject({
+      useMCP: true,
+      toolName: "github.search_issues",
+      arguments: { query: "", state: "closed" },
+    });
   });
 
-  it('interprets "all open GitHub issues" as all issues in the open state', async () => {
-    callTool.mockResolvedValue('{"total":12,"issues":[]}');
+  it("preserves all-state intent when no explicit state is requested", async () => {
+    const route = await router.routeMessage("List all GitHub issues");
 
-    await router.handleMessage('List all open GitHub issues');
-
-    expect(callTool).toHaveBeenCalledWith(
-      'github.search_issues',
-      'devo-toolserver',
-      { query: '', state: 'open' },
-    );
-  });
-
-  it('uses the requested state for GitHub issue listings', async () => {
-    callTool.mockResolvedValue('{"total":3,"issues":[]}');
-
-    await router.handleMessage('List all closed GitHub issues');
-
-    expect(callTool).toHaveBeenCalledWith(
-      'github.search_issues',
-      'devo-toolserver',
-      { query: '', state: 'closed' },
-    );
-  });
-
-  it('surfaces GitHub lookup failures instead of falling back to a model guess', async () => {
-    const error = new Error('GitHub API error 401: Bad credentials');
-    callTool.mockRejectedValue(error);
-
-    await expect(
-      router.handleMessage('How many open GitHub issues are there?'),
-    ).rejects.toBe(error);
+    expect(route).toMatchObject({
+      useMCP: true,
+      toolName: "github.search_issues",
+      arguments: { query: "", state: "all" },
+    });
   });
 
   it('resolves "list them all" from the preceding open GitHub issue-count turn', async () => {
-    callTool.mockResolvedValue('{"total":18,"issues":[{"number":1,"title":"Example"}]}');
-
     const history = [
-      { role: 'user', content: 'How many open GitHub issues do we have?' },
-      { role: 'assistant', content: 'Currently, we have 18 open issues in GitHub.' },
+      { role: "user", content: "How many open GitHub issues do we have?" },
+      { role: "assistant", content: "Currently, we have 18 open issues in GitHub." },
     ];
 
-    const result = await router.handleMessage('Can you please list them all', history);
+    const route = await router.routeMessage("Can you please list them all", history);
 
-    expect(result).toContain('"total":18');
-    expect(callTool).toHaveBeenCalledTimes(1);
-    expect(callTool).toHaveBeenCalledWith(
-      'github.search_issues',
-      'devo-toolserver',
-      { query: '', state: 'open' },
-    );
+    expect(route).toMatchObject({
+      useMCP: true,
+      toolName: "github.search_issues",
+      serverName: "devo-toolserver",
+      arguments: { query: "", state: "open" },
+    });
   });
 
-  it('does not resolve a GitHub issue follow-up after the conversation has changed topics', async () => {
+  it("does not carry GitHub issue context across an intervening unrelated exchange", async () => {
     const history = [
-      { role: 'user', content: 'How many open GitHub issues do we have?' },
-      { role: 'assistant', content: 'Currently, we have 18 open issues in GitHub.' },
-      { role: 'user', content: 'What day is it?' },
-      { role: 'assistant', content: 'Today is Monday.' },
+      { role: "user", content: "How many open GitHub issues do we have?" },
+      { role: "assistant", content: "Currently, we have 18 open issues in GitHub." },
+      { role: "user", content: "What day is it?" },
+      { role: "assistant", content: "Today is Monday." },
     ];
 
-    const result = await router.handleMessage('Can you please list them all', history);
-
-    expect(result).toBeNull();
-    expect(callTool).not.toHaveBeenCalled();
+    expect(await router.routeMessage("Can you please list them all", history)).toEqual({
+      useMCP: false,
+    });
   });
 
-  it('leaves ordinary messages on the model path', async () => {
-    const result = await router.handleMessage('Explain eventual coherence');
-
-    expect(result).toBeNull();
-    expect(callTool).not.toHaveBeenCalled();
-  });
-
-  it('falls back to the model path when the MCP toolserver is unavailable', async () => {
-    const error = new Error('toolserver unavailable');
-    callTool.mockRejectedValue(error);
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const result = await router.handleMessage('What day is it?');
-
-    expect(result).toBeNull();
-    expect(consoleError).toHaveBeenCalledWith(
-      '[MessageRouter] MCP route failed:',
-      error,
-    );
-    consoleError.mockRestore();
+  it("leaves unrelated requests to semantic candidate retrieval", async () => {
+    expect(await router.routeMessage("Explain eventual coherence")).toEqual({
+      useMCP: false,
+    });
   });
 });
