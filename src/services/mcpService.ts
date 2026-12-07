@@ -106,12 +106,25 @@ class McpService {
   // Ready promise resolves when initialize() completes (successful or not)
   public ready: Promise<void>;
   private _resolveReady: (() => void) | null = null;
+  private initializationPromise: Promise<void> | null = null;
 
   constructor() {
     this.ready = new Promise((resolve) => { this._resolveReady = resolve; });
   }
 
-  async initialize() {
+  initialize(): Promise<void> {
+    if (!this.initializationPromise) {
+      this.initializationPromise = this.initializeInternal().finally(() => {
+        // Readiness means the initialization attempt has settled, even when an
+        // unexpected error aborts it. Callers still handle missing connections.
+        this._resolveReady?.();
+        this._resolveReady = null;
+      });
+    }
+    return this.initializationPromise;
+  }
+
+  private async initializeInternal() {
     console.log('🔌 Initializing MCP service...');
 
     const runtimeEnv = (import.meta as PolyglotImportMeta).env;
@@ -181,8 +194,25 @@ class McpService {
     // Tool metadata remains in the client-side registry. It is retrieved per
     // request and never serialized wholesale into the model's system prompt.
     this.embeddingCache.clear();
+  }
 
-    this._resolveReady?.();
+  /**
+   * Wait for MCP initialization to settle without allowing a request to hang.
+   * A settled attempt does not guarantee every configured server connected;
+   * tool execution reports missing-server and invocation errors separately.
+   */
+  async waitUntilReady(timeoutMs = 1500): Promise<boolean> {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.ready.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timeout = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+    }
   }
 
   /**
@@ -198,19 +228,50 @@ class McpService {
     if (tool.annotations?.readOnlyHint === true) return true;
     if (tool.annotations?.readOnlyHint === false) return false;
 
-    // Devo's current tool catalog does not annotate every tool yet. Until it
-    // does, automatically expose only conventional read/query operations.
+    // Tool names are not an authorization signal. For unannotated tools,
+    // default-deny anything outside a narrow read-shaped naming convention.
     const action = tool.name.split(".").pop()?.toLowerCase() ?? "";
-    return /^(get|list|search|query|check|describe|analyze|suggest|validate|render|generate)(_|$)/.test(action) ||
-      action === "get" ||
+    const containsMutationVerb =
+      /(?:^|_)(create|update|delete|remove|write|send|post|put|patch|set|reset|close|apply|execute|run|trigger|provision|import|export|upload|download|install|uninstall|enable|disable)(?:_|$)/.test(action);
+    if (containsMutationVerb) return false;
+
+    return /^(get|list|search|query|check|describe|read)(?:_[a-z0-9]+)*$/.test(action) ||
       action === "user_info" ||
-      /_read$/.test(action);
+      /^[a-z0-9]+(?:_[a-z0-9]+)*_read$/.test(action);
   }
 
-  private functionName(tool: McpTool): string {
-    const server = tool.server.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-    const name = tool.name.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-    return `mcp_${server}_${name}`.slice(0, 64);
+  private buildFunctionRegistry(): {
+    nameByTool: Map<McpTool, string>;
+    toolByName: Map<string, McpTool>;
+  } {
+    const nameByTool = new Map<McpTool, string>();
+    const toolByName = new Map<string, McpTool>();
+    const sortedTools = [...this.tools].sort((left, right) =>
+      `${left.server}\u0000${left.name}`.localeCompare(
+        `${right.server}\u0000${right.name}`,
+      ),
+    );
+
+    for (const tool of sortedTools) {
+      const server = tool.server.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+      const name = tool.name.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+      const baseName = `mcp_${server}_${name}`.slice(0, 64);
+      let functionName = baseName;
+      let suffix = 1;
+
+      // Sanitization and the 64-character limit can collapse distinct MCP
+      // identities. Allocate a stable suffix rather than allowing misdispatch.
+      while (toolByName.has(functionName)) {
+        const suffixText = `_${suffix}`;
+        suffix += 1;
+        functionName = `${baseName.slice(0, 64 - suffixText.length)}${suffixText}`;
+      }
+
+      nameByTool.set(tool, functionName);
+      toolByName.set(functionName, tool);
+    }
+
+    return { nameByTool, toolByName };
   }
 
   private toolDocument(tool: McpTool): string {
@@ -291,11 +352,12 @@ class McpService {
   ): Promise<OllamaFunctionTool[]> {
     if (!message.trim()) return [];
 
+    const { nameByTool } = this.buildFunctionRegistry();
     const documents: ToolDocument[] = this.tools
       .filter((tool) => this.isSafeReadOnlyTool(tool) && tool.inputSchema)
       .map((tool) => ({
         tool,
-        functionName: this.functionName(tool),
+        functionName: nameByTool.get(tool)!,
         text: this.toolDocument(tool),
       }));
 
@@ -376,7 +438,8 @@ class McpService {
     if (!allowedFunctionNames.includes(functionName)) {
       throw new Error(`Tool "${functionName}" was not exposed for this request`);
     }
-    const tool = this.tools.find((candidate) => this.functionName(candidate) === functionName);
+    const { toolByName } = this.buildFunctionRegistry();
+    const tool = toolByName.get(functionName);
     if (!tool || !this.isSafeReadOnlyTool(tool)) {
       throw new Error(`Tool "${functionName}" is not registered as safe for automatic execution`);
     }
