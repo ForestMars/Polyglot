@@ -154,6 +154,32 @@ class McpService {
    * conversation and asks the model for its reply, so the model writes the confirmation.
    */
   async detectAndExecuteTool(content: string): Promise<ToolExecutionResult> {
+    // MCP 2.0 generic tool invocation. Tool names remain dotted and schemas are
+    // supplied to the model in getToolsAsSystemPrompt().
+    const genericBlock = content.match(/```tool_code\s*\n([\s\S]*?)\n```/);
+    if (genericBlock) {
+      try {
+        const request = JSON.parse(genericBlock[1]);
+        if (request && typeof request.tool === "string" && typeof request.server === "string" &&
+            request.arguments && typeof request.arguments === "object" && !Array.isArray(request.arguments)) {
+          const registered = this.tools.find((tool) => tool.name === request.tool && tool.server === request.server);
+          if (!registered) throw new Error('Tool "' + request.tool + '" is not registered on server "' + request.server + '"');
+          const result = await this.callTool(registered.name, registered.server, request.arguments as Record<string, unknown>);
+          return {
+            executed: true,
+            originalContent: content,
+            toolName: registered.name,
+            toolResultMessage: 'Tool result for ' + registered.name + ' from ' + registered.server + ': ' + (result ?? "(no text content returned)")
+          };
+        }
+      } catch (error) {
+        if (genericBlock[1].trim().startsWith("{")) {
+          return { executed: false, originalContent: content, error: String(error), toolResultMessage: "MCP tool invocation failed: " + String(error) };
+        }
+      }
+    }
+
+    // Deprecated send_email(...) syntax remains supported through the next tagged release.
     // Try to match array format first
     let toolCallMatch = content.match(/```tool_code\s*\n\s*send_email\(to=\[(.*?)\],\s*subject="([^"]+)"(?:,\s*body="([^"]+)")?\)\s*\n\s*```/s);
     let to: string | string[] | undefined;
@@ -248,23 +274,17 @@ class McpService {
    * "Available tools:\n- toolA (day-server): description\n- toolB (other-server): description"
    */
 getToolsAsSystemPrompt(): string {
-  if (!this.tools || this.tools.length === 0) return '';
-  const lines = this.tools.map(t => `- ${t.name} (server: ${t.server}): ${t.description}`);
-  return `Available tools:\n${lines.join('\n')}\n\nTo call a tool, use this EXACT format:
-\`\`\`tool_code
-send_email(to="recipient@example.com", subject="Subject", body="Body text")
-\`\`\`
-
-EXAMPLE:
-User: Send an email to john@example.com with subject "Hello"
-Assistant: [drafts and gets confirmation]
-User: yes
-Assistant:
-\`\`\`tool_code
-send_email(to="john@example.com", subject="Hello", body="The body text")
-\`\`\`
-
-Use these tools when they can help answer the user's question.`;
+  if (!this.tools || this.tools.length === 0) return "";
+  const definitions = this.tools.map((tool) => ({
+    name: tool.name,
+    server: tool.server,
+    description: tool.description,
+    inputSchema: tool.inputSchema ?? {},
+  }));
+  return "Available MCP tools (MCP 2.0):\n" + JSON.stringify(definitions, null, 2) +
+    "\n\nTo invoke a discovered tool, emit exactly one tool_code block containing JSON, using the exact server and dotted tool name shown above. Arguments must conform to inputSchema. For consequential actions, explain the proposed action and obtain user confirmation first.\n" +
+    "Example:\n```tool_code\n{\\"server\\":\\"mcp-v2-server\\",\\"tool\\":\\"github.search_issues\\",\\"arguments\\":{\\"query\\":\\"example\\"}}\n```\n\n" +
+    "Deprecated email compatibility: the legacy send_email(to=..., subject=..., body=...) tool_code syntax remains accepted until the next tagged release.";
 }
 
   private async connectToServer(server: McpServer): Promise<void> {
