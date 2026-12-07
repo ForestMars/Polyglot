@@ -278,7 +278,7 @@ getToolsAsSystemPrompt(): string {
   const definitions = this.tools.map((tool) => ({
     name: tool.name,
     server: tool.server,
-    description: tool.description,
+    description: tool.description ?? "",
     inputSchema: tool.inputSchema ?? {},
   }));
   return "Available MCP tools (MCP 2.0):\n" + JSON.stringify(definitions, null, 2) +
