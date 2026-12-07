@@ -281,9 +281,14 @@ getToolsAsSystemPrompt(): string {
     description: tool.description ?? "",
     inputSchema: tool.inputSchema ?? {},
   }));
+  const example = JSON.stringify({
+    server: "mcp-v2-server",
+    tool: "github.search_issues",
+    arguments: { query: "example" },
+  });
   return "Available MCP tools (MCP 2.0):\n" + JSON.stringify(definitions, null, 2) +
     "\n\nTo invoke a discovered tool, emit exactly one tool_code block containing JSON, using the exact server and dotted tool name shown above. Arguments must conform to inputSchema. For consequential actions, explain the proposed action and obtain user confirmation first.\n" +
-    "Example:\n```tool_code\n{\\"server\\":\\"mcp-v2-server\\",\\"tool\\":\\"github.search_issues\\",\\"arguments\\":{\\"query\\":\\"example\\"}}\n```\n\n" +
+    "Example:\n```tool_code\n" + example + "\n```\n\n" +
     "Deprecated email compatibility: the legacy send_email(to=..., subject=..., body=...) tool_code syntax remains accepted until the next tagged release.";
 }
 
