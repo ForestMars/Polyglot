@@ -38,13 +38,71 @@ interface ToolDocument {
   text: string;
 }
 
+interface PolyglotImportMeta extends ImportMeta {
+  readonly env: {
+    MODE?: string;
+    VITE_SYNC_SERVER_URL?: string;
+  };
+}
+
+interface LegacyRpcMessage {
+  id?: number;
+  result?: {
+    tools?: unknown;
+  };
+  error?: {
+    message?: string;
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseMcpServers(payload: unknown): McpServer[] {
+  if (!isRecord(payload) || !Array.isArray(payload.servers)) return [];
+
+  return payload.servers.filter((server): server is McpServer => {
+    if (!isRecord(server)) return false;
+    return typeof server.name === "string" &&
+      typeof server.description === "string" &&
+      typeof server.url === "string" &&
+      (server.transport === undefined ||
+        server.transport === "streamable-http" ||
+        server.transport === "websocket");
+  });
+}
+
+function legacyMessageTools(value: unknown, serverName: string): McpTool[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.filter(isRecord).filter(
+    (tool) => typeof tool.name === "string",
+  ).map((tool) => ({
+    name: tool.name as string,
+    description: typeof tool.description === "string" ? tool.description : "",
+    server: serverName,
+    inputSchema: isRecord(tool.inputSchema) ? tool.inputSchema : undefined,
+    annotations: isRecord(tool.annotations)
+      ? {
+          readOnlyHint: typeof tool.annotations.readOnlyHint === "boolean"
+            ? tool.annotations.readOnlyHint : undefined,
+          destructiveHint: typeof tool.annotations.destructiveHint === "boolean"
+            ? tool.annotations.destructiveHint : undefined,
+          idempotentHint: typeof tool.annotations.idempotentHint === "boolean"
+            ? tool.annotations.idempotentHint : undefined,
+        }
+      : undefined,
+  }));
+}
+
 class McpService {
   private servers: McpServer[] = [];
   // WebSocket remains supported for existing deployments until the next tagged release.
   private connections: Map<string, WebSocket | Client> = new Map();
   private tools: McpTool[] = [];
   private embeddingCache = new Map<string, Promise<number[][]>>();
-  private pendingToolDiscovery: Map<string, { resolve: () => void; reject: (error: any) => void }> = new Map();
+  private pendingToolDiscovery: Map<string, { resolve: () => void; reject: (error: unknown) => void }> = new Map();
   // Ready promise resolves when initialize() completes (successful or not)
   public ready: Promise<void>;
   private _resolveReady: (() => void) | null = null;
@@ -56,6 +114,9 @@ class McpService {
   async initialize() {
     console.log('🔌 Initializing MCP service...');
 
+    const runtimeEnv = (import.meta as PolyglotImportMeta).env;
+    const syncEndpoint = runtimeEnv.VITE_SYNC_SERVER_URL || "http://localhost:4002";
+
     // Load servers from /config/mcp.json (served by the app). Do not hardcode local servers here.
     try {
       console.log('🌐 Attempting to fetch /config/mcp.json...');
@@ -63,13 +124,12 @@ class McpService {
       if (!resp.ok) {
         console.warn(`⚠️ /config/mcp.json returned HTTP ${resp.status}; attempting fallback to sync server...`);
         // Try fallback to sync server which may be serving the config
-  const syncEndpoint = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SYNC_SERVER_URL) || 'http://localhost:4002';
+        const fallbackUrl = `${syncEndpoint.replace(/\/$/, "")}/config/mcp.json`;
         try {
-          const resp2 = await fetch(`${syncEndpoint.replace(/\/$/, '')}/config/mcp.json`);
+          const resp2 = await fetch(fallbackUrl);
           if (resp2.ok) {
-            const cfg2 = await resp2.json();
-            this.servers = Array.isArray(cfg2?.servers) ? cfg2.servers : [];
-            console.log(`📥 Loaded MCP config from sync server:`, this.servers.map((s: any) => s.name));
+            this.servers = parseMcpServers(await resp2.json());
+            console.log("📥 Loaded MCP config from sync server:", this.servers.map((server) => server.name));
           } else {
             console.warn('⚠️ Sync server did not serve config; no MCP servers will be configured.');
             this.servers = [];
@@ -79,9 +139,8 @@ class McpService {
           this.servers = [];
         }
       } else {
-        const config = await resp.json();
-        this.servers = Array.isArray(config?.servers) ? config.servers : [];
-        console.log(`📥 Loaded MCP config from /config/mcp.json:`, this.servers.map((s: any) => s.name));
+        this.servers = parseMcpServers(await resp.json());
+        console.log("📥 Loaded MCP config from /config/mcp.json:", this.servers.map((server) => server.name));
       }
     } catch (err) {
       console.warn('⚠️ Could not load /config/mcp.json; attempting fallback to sync server...', err);
@@ -90,9 +149,8 @@ class McpService {
       try {
         const resp2 = await fetch(`${syncEndpoint.replace(/\/$/, '')}/config/mcp.json`);
         if (resp2.ok) {
-          const cfg2 = await resp2.json();
-          this.servers = Array.isArray(cfg2?.servers) ? cfg2.servers : [];
-          console.log(`📥 Loaded MCP config from sync server:`, this.servers.map((s: any) => s.name));
+          this.servers = parseMcpServers(await resp2.json());
+          console.log("📥 Loaded MCP config from sync server:", this.servers.map((server) => server.name));
         } else {
           console.warn('⚠️ Sync server did not serve config; no MCP servers will be configured.');
           this.servers = [];
@@ -124,7 +182,7 @@ class McpService {
     // request and never serialized wholesale into the model's system prompt.
     this.embeddingCache.clear();
 
-    try { this._resolveReady?.(); } catch {};
+    this._resolveReady?.();
   }
 
   /**
@@ -422,13 +480,9 @@ class McpService {
   }
 
   /** @deprecated Legacy WebSocket JSON-RPC response handler. */
-  private handleMessage(serverName: string, message: any) {
-    if (message.result?.tools) {
-      const serverTools: McpTool[] = message.result.tools.map((tool: any) => ({
-        ...tool,
-        server: serverName,
-        inputSchema: tool.inputSchema,
-      }));
+  private handleMessage(serverName: string, message: LegacyRpcMessage) {
+    const serverTools = legacyMessageTools(message.result?.tools, serverName);
+    if (serverTools.length > 0) {
       this.tools.push(...serverTools);
       const pending = this.pendingToolDiscovery.get(serverName);
       if (pending) {
@@ -466,9 +520,13 @@ class McpService {
     return new Promise((resolve, reject) => {
       const id = Date.now();
       const handler = (event: MessageEvent) => {
-        let message: any;
+        let message: LegacyRpcMessage;
         try {
-          message = JSON.parse(event.data);
+          const parsed: unknown = JSON.parse(event.data);
+          if (!isRecord(parsed)) {
+            throw new Error("Invalid legacy MCP response");
+          }
+          message = parsed as LegacyRpcMessage;
         } catch (error) {
           connection.removeEventListener("message", handler);
           reject(error);
@@ -493,25 +551,22 @@ class McpService {
     });
   }
 
-  private getTextFromToolResult(result: any): string | null {
-    if (!result) return null;
+  private getTextFromToolResult(result: unknown): string | null {
+    if (!isRecord(result)) return null;
 
     // Structured MCP output is authoritative. Do not prefer a short textual
     // summary over structured records (for example, total count plus issues[]).
-    if (
-      result.structuredContent &&
-      typeof result.structuredContent === "object" &&
-      Object.keys(result.structuredContent).length > 0
-    ) {
-      return JSON.stringify(result.structuredContent);
+    const structuredContent = result.structuredContent;
+    if (isRecord(structuredContent) && Object.keys(structuredContent).length > 0) {
+      return JSON.stringify(structuredContent);
     }
 
-    const text = Array.isArray(result.content)
-      ? result.content
-          .filter((item: any) => item?.type === "text" && typeof item.text === "string")
-          .map((item: any) => item.text)
-          .join("\n")
-      : "";
+    const content = Array.isArray(result.content) ? result.content : [];
+    const text = content
+      .filter(isRecord)
+      .filter((item) => item.type === "text" && typeof item.text === "string")
+      .map((item) => item.text as string)
+      .join("\n");
     return text || null;
   }
 
@@ -519,11 +574,11 @@ class McpService {
 
 export const mcpService = new McpService();
 
-// Expose for debugging in the browser console in non-production environments
-try {
-  if (typeof window !== 'undefined' && (import.meta as any)?.env?.MODE !== 'production') {
-    (window as any).mcpService = mcpService;
-  }
-} catch (err) {
-  // ignore - defensive for non-browser or weird bundlers
+// Expose for debugging in non-production builds.
+if (typeof window !== "undefined" && runtimeIsDevelopment()) {
+  (window as Window & { mcpService?: McpService }).mcpService = mcpService;
+}
+
+function runtimeIsDevelopment(): boolean {
+  return (import.meta as PolyglotImportMeta).env.MODE !== "production";
 }
