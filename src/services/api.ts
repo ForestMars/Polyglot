@@ -19,12 +19,8 @@ export interface ChatRequest {
   messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
   apiKey?: string;
   baseUrl?: string;
-  /**
-   * Set false when the current request already contains the result of a
-   * deterministically routed MCP call. In that case the full tool catalog
-   * only bloats the model prompt and is not needed for synthesis.
-   */
-  includeMcpSystemPrompt?: boolean;
+  /** Request-scoped native tools selected for this user turn. */
+  tools?: OllamaTool[];
 }
 
 export interface ChatResponse {
