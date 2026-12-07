@@ -79,7 +79,7 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     vi.resetModules();
     mocks.clients.length = 0;
 
-    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/api/embed")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as { input: string | string[] };
@@ -114,13 +114,12 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
           ],
         }),
       } as Response;
-    }) as typeof fetch;
+    }) as typeof fetch);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    // @ts-expect-error Test cleanup removes the fetch stub.
-    delete global.fetch;
+    vi.unstubAllGlobals();
   });
 
   it("discovers the complete MCP catalog and retains full input schemas locally", async () => {
