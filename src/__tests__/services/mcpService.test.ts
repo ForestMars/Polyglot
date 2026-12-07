@@ -29,7 +29,12 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => {
       ],
     });
     callTool = vi.fn().mockResolvedValue({
-      content: [{ type: 'text', text: 'Today is Monday' }],
+      content: [{ type: 'text', text: '{"date":"2026-12-07","text":"Today is Monday"}' }],
+      structuredContent: {
+        date: '2026-12-07',
+        text: 'Today is Monday',
+        timezone: 'America/New_York',
+      },
     });
     close = vi.fn().mockResolvedValue(undefined);
 
