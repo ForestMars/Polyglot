@@ -16,6 +16,26 @@ interface McpTool {
   server: string;
   /** MCP 2.0 tool metadata, including the complete JSON Schema. */
   inputSchema?: Record<string, unknown>;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+  };
+}
+
+export interface OllamaFunctionTool {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+interface ToolDocument {
+  tool: McpTool;
+  functionName: string;
+  text: string;
 }
 
 interface ToolExecutionResult {
@@ -32,7 +52,7 @@ class McpService {
   // WebSocket remains supported for existing deployments until the next tagged release.
   private connections: Map<string, WebSocket | Client> = new Map();
   private tools: McpTool[] = [];
-  private cachedSystemPrompt: string = '';
+  private embeddingCache = new Map<string, Promise<number[][]>>();
   private pendingToolDiscovery: Map<string, { resolve: () => void; reject: (error: any) => void }> = new Map();
   // Ready promise resolves when initialize() completes (successful or not)
   public ready: Promise<void>;
@@ -109,42 +129,10 @@ class McpService {
 
     console.log(`🛠️ MCP initialization complete. Total tools available: ${this.tools.length}`);
 
-    // Cache a plain-text system prompt containing discovered tools for reuse by the app.
-    try {
-      this.cachedSystemPrompt = this.getToolsAsSystemPrompt();
-    } catch (err) {
-      console.warn('⚠️ Failed to build cached system prompt:', err);
-      this.cachedSystemPrompt = '';
-    }
+    // Tool metadata remains in the client-side registry. It is retrieved per
+    // request and never serialized wholesale into the model's system prompt.
+    this.embeddingCache.clear();
 
-    // For testing/dev: if we discovered tools, optionally send the cached system-prompt injection text to the local sync server.
-    // This behavior is gated by the VITE_ALLOW_MCP_INJECT build-time flag to avoid accidental repo writes in production.
-    try {
-      const injectText = this.cachedSystemPrompt;
-      const allowInject = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_ALLOW_MCP_INJECT === 'true')
-        || (typeof window !== 'undefined' && (window as any).ALLOW_MCP_INJECT === true);
-
-      if (injectText && injectText.length > 0 && allowInject) {
-        // POST to the local sync server which exposes a write endpoint for dev
-        const syncEndpoint = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SYNC_SERVER_URL) || (typeof window !== 'undefined' && (window as any).VITE_SYNC_SERVER_URL) || 'http://localhost:4002';
-        const url = `${syncEndpoint.replace(/\/$/, '')}/mcp/inject`;
-        console.log('📤 (dev-only) Sending MCP inject text to', url);
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ inject: injectText })
-        });
-        if (!resp.ok) {
-          console.warn('⚠️ MCP inject POST returned', resp.status, await resp.text().catch(() => ''));
-        } else {
-          console.log('📥 MCP inject written to server (dev-only)');
-        }
-      }
-    } catch (err) {
-      console.warn('⚠️ Failed to write MCP inject to server (dev-only):', err);
-    }
-
-    // Mark ready regardless of success so callers won't wait indefinitely. Resolve AFTER cached prompt (and optional dev write)
     try { this._resolveReady?.(); } catch {};
   }
 
@@ -259,44 +247,193 @@ class McpService {
   }
 
   /**
-   * Return the cached system prompt built at initialization (or empty string).
+   * Return the complete tool catalog only to local application code. Models
+   * receive a small, request-specific set of native function definitions.
    */
-  getCachedSystemPrompt(): string {
-    return this.cachedSystemPrompt || '';
+  getAvailableTools(): McpTool[] {
+    return this.tools;
   }
 
+  private isSafeReadOnlyTool(tool: McpTool): boolean {
+    if (tool.annotations?.destructiveHint === true) return false;
+    if (tool.annotations?.readOnlyHint === true) return true;
+    if (tool.annotations?.readOnlyHint === false) return false;
 
+    // Devo's current tool catalog does not annotate every tool yet. Until it
+    // does, automatically expose only conventional read/query operations.
+    const action = tool.name.split(".").pop()?.toLowerCase() ?? "";
+    return /^(get|list|search|query|check|describe|analyze|suggest|validate|render|generate)(_|$)/.test(action) ||
+      action === "get" ||
+      action === "user_info" ||
+      /_read$/.test(action);
+  }
 
+  private functionName(tool: McpTool): string {
+    const server = tool.server.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const name = tool.name.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    return `mcp_${server}_${name}`.slice(0, 64);
+  }
 
-  /**
-   * Return a plain-text summary of available tools suitable for insertion into a system prompt.
-   * Example:
-   * "Available tools:\n- toolA (day-server): description\n- toolB (other-server): description"
-   */
-getToolsAsSystemPrompt(): string {
-  if (!this.tools || this.tools.length === 0) return "";
-  const definitions = this.tools.map((tool) => ({
-    name: tool.name,
-    server: tool.server,
-    description: tool.description ?? "",
-    inputSchema: tool.inputSchema ?? {},
-  }));
-  const example = JSON.stringify({
-    server: "devo-toolserver",
-    tool: "github.search_issues",
-    arguments: { query: "example" },
-  });
-  const routingRules =
-    "Tool routing rules (follow these before selecting a tool):\n" +
-    "- GitHub repository issues are handled by github.search_issues on server devo-toolserver.\n" +
-    "- For a count or list of open GitHub issues, use github.search_issues with arguments {\"query\":\"\",\"state\":\"open\"}. Its result includes total and issues.\n" +
-    "- Never use grafana.* tools for GitHub repository issues. Grafana tools are only for Grafana observability resources.\n" +
-    "- The native date tool is day.get on devo-toolserver.\n\n";
-  return routingRules + "Available MCP tools (MCP 2.0):\n" + JSON.stringify(definitions, null, 2) +
-    "\n\nTo invoke a discovered tool, emit exactly one tool_code block containing JSON, using the exact server and dotted tool name shown above. Arguments must conform to inputSchema. For consequential actions, explain the proposed action and obtain user confirmation first.\n" +
-    "Example:\n\`\`\`tool_code\n" + example + "\n\`\`\`\n\n" +
-    "Deprecated email compatibility: the legacy send_email(to=..., subject=..., body=...) tool_code syntax remains accepted until the next tagged release.";
-}
+  private toolDocument(tool: McpTool): string {
+    const schema = tool.inputSchema ?? {};
+    return [
+      `Tool: ${tool.name}`,
+      `Server: ${tool.server}`,
+      `Description: ${tool.description ?? ""}`,
+      `Input schema: ${JSON.stringify(schema)}`,
+    ].join("\\n");
+  }
+
+  private async embed(
+    input: string | string[],
+    baseUrl: string,
+    model = "nomic-embed-text",
+  ): Promise<number[][]> {
+    const response = await fetch(`${baseUrl.replace(/\\/$/, "")}/api/embed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, input, truncate: true, keep_alive: "10m" }),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Ollama embedding request failed (${response.status}): ${detail}`);
+    }
+    const payload = await response.json() as { embeddings?: number[][] };
+    if (!Array.isArray(payload.embeddings) || payload.embeddings.length === 0) {
+      throw new Error("Ollama embedding response did not contain embeddings");
+    }
+    return payload.embeddings;
+  }
+
+  private cosineSimilarity(left: number[], right: number[]): number {
+    if (left.length === 0 || left.length !== right.length) return -1;
+    let dot = 0;
+    let leftNorm = 0;
+    let rightNorm = 0;
+    for (let i = 0; i < left.length; i += 1) {
+      dot += left[i] * right[i];
+      leftNorm += left[i] * left[i];
+      rightNorm += right[i] * right[i];
+    }
+    if (leftNorm === 0 || rightNorm === 0) return -1;
+    return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm));
+  }
+
+  private lexicalRank(query: string, documents: ToolDocument[]): ToolDocument[] {
+    const tokens = (value: string) =>
+      value.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length > 2) ?? [];
+    const queryTokens = new Set(tokens(query));
+    if (queryTokens.size === 0) return [];
+    return documents
+      .map((document) => {
+        const docTokens = tokens(document.text);
+        const overlap = docTokens.reduce(
+          (total, token) => total + (queryTokens.has(token) ? 1 : 0),
+          0,
+        );
+        const nameTokens = tokens(document.tool.name);
+        const nameOverlap = nameTokens.reduce(
+          (total, token) => total + (queryTokens.has(token) ? 2 : 0),
+          0,
+        );
+        return { document, score: (overlap + nameOverlap) / queryTokens.size };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5)
+      .map((entry) => entry.document);
+  }
+
+  async getModelToolsForMessage(
+    message: string,
+    baseUrl = "http://localhost:11434",
+    limit = 5,
+  ): Promise<OllamaFunctionTool[]> {
+    if (!message.trim()) return [];
+
+    const documents: ToolDocument[] = this.tools
+      .filter((tool) => this.isSafeReadOnlyTool(tool) && tool.inputSchema)
+      .map((tool) => ({
+        tool,
+        functionName: this.functionName(tool),
+        text: this.toolDocument(tool),
+      }));
+
+    if (documents.length === 0) return [];
+
+    let selected: ToolDocument[] = [];
+    const cacheKey = `${baseUrl}::nomic-embed-text::${documents.map((d) => d.functionName).join("|")}`;
+
+    try {
+      let documentEmbeddings = this.embeddingCache.get(cacheKey);
+      if (!documentEmbeddings) {
+        documentEmbeddings = this.embed(
+          documents.map((document) => document.text),
+          baseUrl,
+        ).catch((error) => {
+          this.embeddingCache.delete(cacheKey);
+          throw error;
+        });
+        this.embeddingCache.set(cacheKey, documentEmbeddings);
+      }
+
+      const [vectors, queryVectors] = await Promise.all([
+        documentEmbeddings,
+        this.embed(message, baseUrl),
+      ]);
+      const queryVector = queryVectors[0];
+      selected = documents
+        .map((document, index) => ({
+          document,
+          score: this.cosineSimilarity(queryVector, vectors[index] ?? []),
+        }))
+        .filter((entry) => entry.score >= 0.18)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit)
+        .map((entry) => entry.document);
+    } catch (error) {
+      console.warn(
+        "[mcpService] Semantic tool retrieval unavailable; using lexical fallback:",
+        error,
+      );
+      selected = this.lexicalRank(message, documents).slice(0, limit);
+    }
+
+    console.info(
+      "[mcpService] Selected request-specific read-only tools:",
+      selected.map((document) => document.tool.name),
+    );
+
+    return selected.map((document) => ({
+      type: "function",
+      function: {
+        name: document.functionName,
+        description: document.tool.description,
+        parameters: document.tool.inputSchema ?? { type: "object", properties: {} },
+      },
+    }));
+  }
+
+  async callModelTool(
+    functionName: string,
+    argumentsValue: Record<string, unknown>,
+    allowedFunctionNames: string[],
+  ): Promise<string> {
+    if (!allowedFunctionNames.includes(functionName)) {
+      throw new Error(`Tool "${functionName}" was not exposed for this request`);
+    }
+    const tool = this.tools.find((candidate) => this.functionName(candidate) === functionName);
+    if (!tool || !this.isSafeReadOnlyTool(tool)) {
+      throw new Error(`Tool "${functionName}" is not registered as safe for automatic execution`);
+    }
+    const result = await this.callTool(tool.name, tool.server, argumentsValue);
+    return result ?? "(tool returned no content)";
+  }
+
+  /** @deprecated Models now receive per-request native function definitions. */
+  getCachedSystemPrompt(): string {
+    return "";
+  }
 
   private async connectToServer(server: McpServer): Promise<void> {
     const transport = server.transport ?? (server.url.startsWith("ws:") || server.url.startsWith("wss:")
@@ -468,11 +605,14 @@ getToolsAsSystemPrompt(): string {
   private getTextFromToolResult(result: any): string | null {
     if (!result) return null;
 
-    // Prefer a concise human-readable field when the server returns structured
-    // output as well as a machine-readable content block (e.g. day.get's text).
-    const structuredText = result.structuredContent?.text;
-    if (typeof structuredText === "string" && structuredText.trim()) {
-      return structuredText;
+    // Structured MCP output is authoritative. Do not prefer a short textual
+    // summary over structured records (for example, total count plus issues[]).
+    if (
+      result.structuredContent &&
+      typeof result.structuredContent === "object" &&
+      Object.keys(result.structuredContent).length > 0
+    ) {
+      return JSON.stringify(result.structuredContent);
     }
 
     const text = Array.isArray(result.content)
@@ -481,8 +621,7 @@ getToolsAsSystemPrompt(): string {
           .map((item: any) => item.text)
           .join("\n")
       : "";
-    if (text) return text;
-    return result.structuredContent ? JSON.stringify(result.structuredContent) : null;
+    return text || null;
   }
 
   getAvailableTools(): McpTool[] {
