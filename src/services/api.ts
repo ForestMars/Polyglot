@@ -79,7 +79,7 @@ function getMatchingWriteToolNames(
 
       const resourceTokens = nameTokens
         .slice(operationIndex + 1)
-        .filter((token) => token !== "tool" && token !== "tools" && !/^v\\d+$/.test(token))
+        .filter((token) => token !== "tool" && token !== "tools" && !/^v\d+$/.test(token))
         .map(normalizeToolToken);
 
       return resourceTokens.length > 0 &&
