@@ -363,6 +363,7 @@ class McpService {
     baseUrl = "http://localhost:11434",
     limit = 5,
     preferredToolNames: string[] = [],
+    excludedTools: Array<{ serverName: string; toolName: string }> = [],
   ): Promise<OllamaFunctionTool[]> {
     if (!message.trim()) return [];
 
@@ -372,7 +373,16 @@ class McpService {
     // validation is complete. This is exposure, not authorization; each MCP
     // server owns call authorization.
     const documents: ToolDocument[] = this.tools
-      .filter((tool) => tool.server !== "email-tool" && tool.inputSchema)
+      .filter(
+        (tool) =>
+          tool.server !== "email-tool" &&
+          tool.inputSchema &&
+          !excludedTools.some(
+            (excluded) =>
+              excluded.serverName === tool.server &&
+              excluded.toolName === tool.name,
+          ),
+      )
       .map((tool) => ({
         tool,
         functionName: nameByTool.get(tool)!,

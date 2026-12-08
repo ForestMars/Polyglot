@@ -509,6 +509,35 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     ]);
   });
 
+  it("selects the remaining GitHub write tool after deterministic day routing", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const prompt =
+      'Ok please create another issue with the title "tool chain test" and in the body say what day today is.';
+    const tools = await mcpService.getModelToolsForMessage(
+      prompt,
+      "http://localhost:11434",
+      5,
+      [],
+      [{ serverName: "devo-toolserver", toolName: "day.get" }],
+    );
+    const functionNames = tools.map((tool) => tool.function.name);
+
+    expect(functionNames).toContain("mcp_devo_toolserver_github_create_issue");
+    expect(functionNames).not.toContain("mcp_devo_toolserver_day_get");
+
+    await mcpService.callModelTool(
+      "mcp_devo_toolserver_github_create_issue",
+      { title: "tool chain test", body: "Today is Monday." },
+      functionNames,
+    );
+    expect(mocks.calls).toContainEqual({
+      server: "localhost:8000",
+      tool: "github.create_issue",
+    });
+  });
+
   it("exposes and dispatches GitHub create, comment, and close operations", async () => {
     const { mcpService } = await import("@/services/mcpService");
     await mcpService.initialize();

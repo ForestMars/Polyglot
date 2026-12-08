@@ -159,7 +159,7 @@ export class ApiService {
           message.content.includes("Verified result from the Devo MCP tool"),
       );
       const mcpInstructions = tools.length > 0
-        ? "MCP execution instructions: Use an available tool when the user asks you to perform an operation it supports. If the relevant tool is not available, say that you did not execute the operation. Never claim or imply that an operation succeeded unless the corresponding tool call returned a successful result. Tool results are authoritative. If a tool call fails, report that failure; do not describe the requested operation as completed."
+        ? "MCP execution instructions: Use an available tool when the user asks you to perform an operation it supports. When a request requires multiple operations, invoke the necessary tools in sequence and use verified results from earlier calls as inputs to later calls. If a required tool is not available, say that you did not execute that operation. Never claim or imply that an operation succeeded unless the corresponding tool call returned a successful result. Tool results are authoritative. If a tool call fails, report that failure; do not describe the requested operation as completed."
         : hasVerifiedMcpResult
           ? "MCP execution instructions: A verified MCP tool result is included in the latest user message. Treat it as authoritative and do not claim operations beyond those it confirms."
           : "MCP execution instructions: No MCP tools were available for this turn. You may answer general questions, but do not claim to have created, updated, commented on, closed, sent, or otherwise changed any external resource. State clearly that no external operation was executed.";

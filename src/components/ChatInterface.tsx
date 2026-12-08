@@ -548,14 +548,22 @@ export const ChatInterface = () => {
         .map((message) => `${message.role}: ${message.content}`)
         .join("\n");
 
-      // A deterministic route has already executed above. Use native model
-      // tool calling only when no exact deterministic route matched.
+      // A deterministic route may satisfy only part of a compound request
+      // (for example, day.get before github.create_issue). Keep that verified
+      // result in the conversation, but still expose the remaining relevant
+      // tools to Ollama. Exclude the tool already executed deterministically.
+      const excludedTools =
+        toolRoute.useMCP && toolRoute.serverName && toolRoute.toolName
+          ? [{ serverName: toolRoute.serverName, toolName: toolRoute.toolName }]
+          : [];
       const modelTools =
-        selectedProvider === "ollama" && !toolRoute.useMCP
+        selectedProvider === "ollama"
           ? await mcpService.getModelToolsForMessage(
               `${recentContext}\nuser: ${userInput}`,
               ollamaBaseUrl,
               5,
+              [],
+              excludedTools,
             )
           : [];
       const response = await apiService.sendMessage({
