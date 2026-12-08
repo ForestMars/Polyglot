@@ -520,9 +520,9 @@ export const ChatInterface = () => {
             ...messagesToSend[currentUserIndex],
             content:
               messagesToSend[currentUserIndex].content +
-              "\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\n" +
+              "\n\nVerified intermediate result from the Devo MCP tool (treat this as authoritative data for the part of the task it answers):\n" +
               mcpResult +
-              "\n\nAnswer the user's original question naturally using this result. Do not return the raw JSON unless the user asks for it.",
+              "\n\nThis result completes only the matching subtask. Continue with every other action requested in the user's original message. Use this verified result as input to any subsequent tool arguments that need it. Do not treat the overall request as complete, and do not claim any remaining action succeeded until its corresponding tool call returns successfully.",
           };
         }
       }
