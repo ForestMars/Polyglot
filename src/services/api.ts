@@ -252,6 +252,7 @@ export class ApiService {
       );
       const completedToolNames = new Set<string>();
       let availableTools = [...tools];
+      let writeToolRetryUsed = false;
       const maxToolRounds = 5;
       const startedAt = Date.now();
       let response: OllamaResponse | undefined;
@@ -436,10 +437,6 @@ export class ApiService {
             [...allowedFunctionNames],
           );
           completedToolNames.add(functionName);
-          allowedFunctionNames.delete(functionName);
-          availableTools = availableTools.filter(
-            (tool) => tool.function.name !== functionName,
-          );
 
           conversation.push({
             role: "tool",
