@@ -18,7 +18,7 @@ import { runRAGPipeline } from "@/services/rag/ragPipeline";
 
 const FORCE_ENABLE_RAG = false;
 const RAG_DISTANCE_THRESHOLD = 0.3;
-const MCP_READY_TIMEOUT_MS = 5000;
+const MCP_READY_TIMEOUT_MS = 10_000;
 const MCP_CANDIDATE_READY_TIMEOUT_MS = 1500;
 
 // Default providers configuration
@@ -373,7 +373,7 @@ export const ChatInterface = () => {
       );
       if (toolRoute.useMCP && !mcpReady) {
         throw new Error(
-          "MCP initialization did not complete within 5 seconds. Check the MCP server configuration and connection.",
+          "MCP initialization did not complete within 10 seconds. Check the MCP server configuration and connection.",
         );
       }
 
