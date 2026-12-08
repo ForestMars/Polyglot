@@ -17,6 +17,15 @@ export default defineConfig({
     setupFiles: ['./src/tests/setup.ts'],
     globals: true,
     css: true,
+    // The local email integration is intentionally tested separately after
+    // its credentials and end-to-end configuration are available.
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/coverage/**',
+      '**/.{idea,git,cache,output,temp}/**',
+      'tools/email-tool/**/*.test.ts'
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
