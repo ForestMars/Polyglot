@@ -20,8 +20,12 @@ const rIC = (cb: () => void) =>
 const App = () => {
   useEffect(() => {
     const startup = async () => {
-      // Initialize persistence and MCP independently. A sync startup failure
-      // must not leave MCP readiness pending for deterministic tool requests.
+      // Start MCP independently so a slow or failed persistence initialization
+      // cannot prevent tool discovery from beginning.
+      void mcpService.initialize()
+        .then(() => console.log("[startup] MCP initialization attempt finished"))
+        .catch((err) => console.error("[startup] MCP initialization failed:", err));
+
       let syncInitialized = false;
       try {
         await initializeSync();
@@ -29,13 +33,6 @@ const App = () => {
         console.log("[startup] Sync protocol initialized");
       } catch (err) {
         console.error("[startup] Sync initialization failed:", err);
-      }
-
-      try {
-        await mcpService.initialize();
-        console.log("[startup] MCP initialization attempt finished");
-      } catch (err) {
-        console.error("[startup] MCP initialization failed:", err);
       }
 
       // Preserve the existing rule that background sync/migration only runs

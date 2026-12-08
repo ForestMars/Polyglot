@@ -61,6 +61,12 @@ A modern, elegant AI chat interface built with React, TypeScript, and Tailwind C
 - **Knowledge Management**: Organize and retrieve AI-generated insights
 - **Team Environments**: Ensure consistency when testing or demoing across machines  
 
+## MCP Tool Exposure and Authorization
+
+Polyglot uses MCP tool annotations and conservative name-based heuristics to decide which read-shaped tools may be exposed to Ollama for automatic function calling. MCP annotations such as `readOnlyHint` are descriptive hints, not authorization decisions; they should only be relied on when the configured MCP server is trusted.
+
+This client-side exposure filter is a defense-in-depth usability guard, not a security boundary. It does not authorize tool execution, and it does not protect deterministic routes or other MCP clients. Every MCP server must independently authenticate and authorize every `tools/call` request. Hiding a tool from the model or marking it read-only in metadata does not replace server-side policy enforcement.
+
 ## Development
 Full documentation at https://polyglot.gitbook.io/polyglot/
 
