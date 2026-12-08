@@ -167,9 +167,9 @@ describe("ApiService native Ollama tool-calling loop", () => {
           role: "user",
           content:
             'Sorry that one did not go through. Please create another issue with the title "tool chain test" and in the body say what day today is.' +
-            "\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\\n" +
+            "\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\n" +
             verifiedDate +
-            "\\n\\nThis result completes only the matching subtask. Continue with every other action requested in the user's original message.",
+            "\n\nThis result completes only the matching subtask. Continue with every other action requested in the user's original message.",
         },
       ],
       tools: [createIssueTool],
