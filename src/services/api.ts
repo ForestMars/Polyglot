@@ -234,7 +234,8 @@ export class ApiService {
       const hasVerifiedMcpResult = conversation.some(
         (message) =>
           message.role === "user" &&
-          message.content.includes("Verified result from the Devo MCP tool"),
+          (message.content.includes("Verified result from the Devo MCP tool") ||
+            message.content.includes("Verified intermediate result from the Devo MCP tool")),
       );
       const mcpInstructions = tools.length > 0
         ? "MCP execution instructions: Use an available tool when the user asks you to perform an operation it supports. When a request requires multiple operations, invoke the necessary tools in sequence and use verified results from earlier calls as inputs to later calls. If a required tool is not available, say that you did not execute that operation. Never claim or imply that an operation succeeded unless the corresponding tool call returned a successful result. Tool results are authoritative. If a tool call fails, report that failure; do not describe the requested operation as completed."
