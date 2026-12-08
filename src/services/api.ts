@@ -242,7 +242,7 @@ export class ApiService {
           ? "MCP execution instructions: A verified MCP tool result is included in the latest user message. Treat it as authoritative and do not claim operations beyond those it confirms."
           : "MCP execution instructions: No MCP tools were available for this turn. You may answer general questions, but do not claim to have created, updated, commented on, closed, sent, or otherwise changed any external resource. State clearly that no external operation was executed.";
       conversation.unshift({ role: "system", content: mcpInstructions });
-      const allowedFunctionNames = tools.map((tool) => tool.function.name);
+      const allowedFunctionNames = new Set(tools.map((tool) => tool.function.name));
       const latestUserMessage = [...messages].reverse().find((message) => message.role === "user")?.content ?? "";
       const requestedWriteOperations = getRequestedWriteOperations(latestUserMessage);
       const requiredWriteToolNames = getMatchingWriteToolNames(
@@ -251,16 +251,101 @@ export class ApiService {
         requestedWriteOperations,
       );
       const completedToolNames = new Set<string>();
-      let writeToolRetryUsed = false;
+      let availableTools = [...tools];
       const maxToolRounds = 5;
       const startedAt = Date.now();
       let response: OllamaResponse | undefined;
+
+      // A deterministic route (for example day.get) may already have
+      // satisfied one part of a compound request. When exactly one matching
+      // write tool remains, do not ask the model to decide whether to call it.
+      // Use Ollama's schema-constrained output to obtain its arguments, then
+      // dispatch the MCP operation here.
+      if (hasVerifiedMcpResult && requiredWriteToolNames.length === 1) {
+        const functionName = requiredWriteToolNames[0];
+        const requiredTool = tools.find((tool) => tool.function.name === functionName);
+        if (!requiredTool) {
+          throw new Error(`Required follow-on MCP tool "${functionName}" is not available`);
+        }
+
+        console.log(
+          "[handleOllamaRequest] Preparing required follow-on MCP tool arguments",
+          { functionName },
+        );
+        const argumentResponse = await ollamaService.chat({
+          model,
+          messages: [
+            {
+              role: "system",
+              content:
+                `Prepare the arguments for the required next operation using the user's request and verified intermediate tool results. The operation "${functionName}" is required to complete the request. Return only a JSON object matching the supplied schema. Do not decide whether to perform the operation, do not answer the user, and do not invent external results. Use verified intermediate values for any requested fields.`,
+            },
+            { role: "user", content: latestUserMessage },
+          ],
+          format: requiredTool.function.parameters,
+          stream: false,
+          options: { temperature: 0 },
+        });
+
+        let parsedArguments: unknown;
+        try {
+          parsedArguments = JSON.parse(argumentResponse.message.content ?? "");
+        } catch {
+          throw new Error(
+            `Model did not return valid JSON arguments for required MCP tool "${functionName}"`,
+          );
+        }
+        if (
+          typeof parsedArguments !== "object" ||
+          parsedArguments === null ||
+          Array.isArray(parsedArguments)
+        ) {
+          throw new Error(
+            `Model returned invalid arguments for required MCP tool "${functionName}"`,
+          );
+        }
+
+        const argumentsValue = parsedArguments as Record<string, unknown>;
+        const resultText = await mcpService.callModelTool(
+          functionName,
+          argumentsValue,
+          [...allowedFunctionNames],
+        );
+        completedToolNames.add(functionName);
+        allowedFunctionNames.delete(functionName);
+        availableTools = availableTools.filter(
+          (tool) => tool.function.name !== functionName,
+        );
+
+        conversation.push({
+          role: "assistant",
+          content: "",
+          tool_calls: [{
+            function: { name: functionName, arguments: argumentsValue },
+          }],
+        });
+        conversation.push({
+          role: "tool",
+          tool_name: functionName,
+          content: resultText,
+        });
+        conversation.unshift({
+          role: "system",
+          content:
+            `Execution record: the required operation "${functionName}" has now run and returned successfully. Its tool result is authoritative. Do not claim a different or additional external operation has completed unless its own tool call returns successfully. Summarize the completed request using the verified tool results.`,
+        });
+
+        console.log(
+          "[handleOllamaRequest] Required follow-on MCP tool completed",
+          { functionName },
+        );
+      }
 
       for (let round = 0; round <= maxToolRounds; round += 1) {
         const request: OllamaRequest = {
           model,
           messages: conversation,
-          ...(tools.length > 0 && round < maxToolRounds ? { tools } : {}),
+          ...(availableTools.length > 0 && round < maxToolRounds ? { tools: availableTools } : {}),
           stream: false,
           options: { temperature: 0.7, top_p: 0.9 },
         };
@@ -342,12 +427,19 @@ export class ApiService {
 
           // A failed invocation aborts synthesis. Passing an error string back
           // to the model can still produce a fabricated success claim.
+          if (!allowedFunctionNames.has(functionName)) {
+            throw new Error(`Tool "${functionName}" is not available for this request or has already executed`);
+          }
           const resultText = await mcpService.callModelTool(
             functionName,
             args,
-            allowedFunctionNames,
+            [...allowedFunctionNames],
           );
           completedToolNames.add(functionName);
+          allowedFunctionNames.delete(functionName);
+          availableTools = availableTools.filter(
+            (tool) => tool.function.name !== functionName,
+          );
 
           conversation.push({
             role: "tool",
