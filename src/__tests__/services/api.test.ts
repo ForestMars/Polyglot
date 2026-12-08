@@ -345,7 +345,8 @@ describe("ApiService native Ollama tool-calling loop", () => {
     });
 
     expect(mocks.chat).toHaveBeenCalledTimes(3);
-    expect(mocks.callModelTool).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.callModelTool).toHaveBeenCalledTimes(1);
+    expect(mocks.callModelTool).toHaveBeenCalledWith(
       createIssueTool.function.name,
       { title: "tool chain test", body: "Today is Monday." },
       [createIssueTool.function.name],
