@@ -334,6 +334,7 @@ export const ChatInterface = () => {
     setInput("");
 
     let ragUsed = false;
+    let pendingAssistantMessageId: string | null = null;
     try {
       setIsLoading(true);
 
@@ -396,6 +397,7 @@ export const ChatInterface = () => {
       };
 
       // Add the assistant message to the UI immediately with loading state
+      pendingAssistantMessageId = assistantMessage.id;
       const startTime = Date.now();
       setMessages((prev) => [
         ...prev,
@@ -589,6 +591,7 @@ export const ChatInterface = () => {
         }
         return [...prev, updatedAssistantMessage];
       });
+      pendingAssistantMessageId = null;
 
       // Add assistant response to conversation state
       if (conversationState.addMessage && !currentIsPrivate) {
@@ -596,6 +599,10 @@ export const ChatInterface = () => {
       }
     } catch (error) {
       console.error("Error sending message:", error);
+      if (pendingAssistantMessageId) {
+        const failedMessageId = pendingAssistantMessageId;
+        setMessages((prev) => prev.filter((message) => message.id !== failedMessageId));
+      }
       toast({
         title: "Error",
         description:

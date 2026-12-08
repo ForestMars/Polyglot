@@ -61,11 +61,13 @@ A modern, elegant AI chat interface built with React, TypeScript, and Tailwind C
 - **Knowledge Management**: Organize and retrieve AI-generated insights
 - **Team Environments**: Ensure consistency when testing or demoing across machines  
 
-## MCP Tool Exposure and Authorization
+## MCP Tooling
 
-Polyglot uses MCP tool annotations and conservative name-based heuristics to decide which read-shaped tools may be exposed to Ollama for automatic function calling. MCP annotations such as `readOnlyHint` are descriptive hints, not authorization decisions; they should only be relied on when the configured MCP server is trusted.
+Polyglot connects to the external Devo containerized toolserver for the shared day, GitHub, and Grafana catalog. The local `tools/email-tool` remains a separate integration and is intentionally retained for later validation. Polyglot no longer ships standalone implementations of the other MCP tools.
 
-This client-side exposure filter is a defense-in-depth usability guard, not a security boundary. It does not authorize tool execution, and it does not protect deterministic routes or other MCP clients. Every MCP server must independently authenticate and authorize every `tools/call` request. Hiding a tool from the model or marking it read-only in metadata does not replace server-side policy enforcement.
+For Ollama, Polyglot selects a small, request-specific set of tools from the discovered MCP catalog. All schema-bearing tools are eligible, including operations that create, update, comment on, or close resources. The client verifies that the model only invokes a tool exposed for that request and dispatches it to the exact server/tool registration.
+
+Request-scoped exposure is not authorization. MCP annotations such as `readOnlyHint` are metadata, not access-control decisions. Each MCP server remains responsible for authenticating and authorizing every `tools/call`, including calls made outside the model-driven path. A failed tool invocation aborts response synthesis so the model cannot turn an execution error into a success claim.
 
 ## Development
 Full documentation at https://polyglot.gitbook.io/polyglot/

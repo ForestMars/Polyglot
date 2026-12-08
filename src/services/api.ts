@@ -153,6 +153,13 @@ export class ApiService {
         role: message.role,
         content: message.content,
       }));
+      if (tools.length > 0) {
+        conversation.unshift({
+          role: "system",
+          content:
+            "MCP tool instructions: Use an available tool when the user asks you to perform an operation it supports. Never claim or imply that an operation succeeded unless the corresponding tool call returned a successful result. Tool results are authoritative. If a tool call fails, report that failure; do not describe the requested operation as completed.",
+        });
+      }
       const allowedFunctionNames = tools.map((tool) => tool.function.name);
       const maxToolRounds = 5;
       const startedAt = Date.now();
@@ -195,25 +202,22 @@ export class ApiService {
         for (const toolCall of toolCalls) {
           const functionName = toolCall.function?.name;
           const args = toolCall.function?.arguments;
-          let resultText: string;
 
-          try {
-            if (!functionName || !args || typeof args !== "object" || Array.isArray(args)) {
-              throw new Error("Model returned an invalid tool call");
-            }
-            resultText = await mcpService.callModelTool(
-              functionName,
-              args,
-              allowedFunctionNames,
-            );
-          } catch (error) {
-            resultText = `Tool execution failed: ${error instanceof Error ? error.message : String(error)}`;
-            console.error("[handleOllamaRequest] MCP tool execution failed:", error);
+          if (!functionName || !args || typeof args !== "object" || Array.isArray(args)) {
+            throw new Error("Model returned an invalid MCP tool call");
           }
+
+          // A failed invocation aborts synthesis. Passing an error string back
+          // to the model can still produce a fabricated success claim.
+          const resultText = await mcpService.callModelTool(
+            functionName,
+            args,
+            allowedFunctionNames,
+          );
 
           conversation.push({
             role: "tool",
-            tool_name: functionName || "unknown",
+            tool_name: functionName,
             content: resultText,
           });
         }

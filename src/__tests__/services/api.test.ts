@@ -80,6 +80,10 @@ describe("ApiService native Ollama tool-calling loop", () => {
     });
 
     expect(response.content).toContain("#42");
+    expect(mocks.chat.mock.calls[0][0].messages[0]).toMatchObject({
+      role: "system",
+      content: expect.stringContaining("Never claim or imply that an operation succeeded"),
+    });
     expect(mocks.callModelTool).toHaveBeenCalledWith(
       tool.function.name,
       { query: "", state: "open" },
@@ -105,6 +109,36 @@ describe("ApiService native Ollama tool-calling loop", () => {
         content: JSON.stringify(issuePayload),
       }),
     ]));
+  });
+
+
+  it("aborts synthesis when an MCP tool invocation fails", async () => {
+    mocks.chat.mockResolvedValueOnce({
+      model: "qwen2.5:7b",
+      created_at: "2026-12-07T12:00:00.000Z",
+      message: {
+        role: "assistant",
+        content: "",
+        tool_calls: [{
+          function: {
+            name: tool.function.name,
+            arguments: { query: "", state: "open" },
+          },
+        }],
+      },
+      done: true,
+    });
+    mocks.callModelTool.mockRejectedValue(new Error("GitHub API rejected the operation"));
+
+    await expect(new ApiService().sendMessage({
+      provider: "ollama",
+      model: "qwen2.5:7b",
+      messages: [{ role: "user", content: "Create a GitHub issue" }],
+      tools: [tool],
+    })).rejects.toThrow("GitHub API rejected the operation");
+
+    expect(mocks.chat).toHaveBeenCalledTimes(1);
+    expect(mocks.callModelTool).toHaveBeenCalledTimes(1);
   });
 
   it("does not send a tool catalog when no candidates were selected", async () => {

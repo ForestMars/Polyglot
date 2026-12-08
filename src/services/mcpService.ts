@@ -101,7 +101,7 @@ function legacyMessageTools(value: unknown, serverName: string): McpTool[] {
 
 class McpService {
   private servers: McpServer[] = [];
-  // WebSocket remains supported for existing deployments until the next tagged release.
+  // Deprecated WebSocket transport remains for the local email tool until the next tagged release.
   private connections: Map<string, WebSocket | Client> = new Map();
   private tools: McpTool[] = [];
   private embeddingCache = new Map<string, Promise<number[][]>>();
@@ -254,29 +254,6 @@ class McpService {
     return this.tools;
   }
 
-  /**
-   * This is an exposure heuristic, not authorization. MCP annotations are
-   * descriptive hints and may only be relied on for operator-trusted servers.
-   * Every MCP server must enforce authorization for every tools/call itself;
-   * hiding a tool here does not protect deterministic routes or other clients.
-   */
-  private isSafeReadOnlyTool(tool: McpTool): boolean {
-    if (tool.annotations?.destructiveHint === true) return false;
-    if (tool.annotations?.readOnlyHint === true) return true;
-    if (tool.annotations?.readOnlyHint === false) return false;
-
-    // Tool names are not an authorization signal. For unannotated tools,
-    // default-deny anything outside a narrow read-shaped naming convention.
-    const action = tool.name.split(".").pop()?.toLowerCase() ?? "";
-    const containsMutationVerb =
-      /(?:^|_)(create|update|delete|remove|write|send|post|put|patch|set|reset|close|apply|execute|run|trigger|provision|import|export|upload|download|install|uninstall|enable|disable)(?:_|$)/.test(action);
-    if (containsMutationVerb) return false;
-
-    return /^(get|list|search|query|check|describe|read)(?:_[a-z0-9]+)*$/.test(action) ||
-      action === "user_info" ||
-      /^[a-z0-9]+(?:_[a-z0-9]+)*_read$/.test(action);
-  }
-
   private buildFunctionRegistry(): {
     nameByTool: Map<McpTool, string>;
     toolByName: Map<string, McpTool>;
@@ -390,8 +367,11 @@ class McpService {
     if (!message.trim()) return [];
 
     const { nameByTool } = this.buildFunctionRegistry();
+    // All schema-bearing tools from configured servers are eligible for
+    // request-scoped model selection, including mutating operations. This is
+    // exposure, not authorization; the MCP server owns call authorization.
     const documents: ToolDocument[] = this.tools
-      .filter((tool) => this.isSafeReadOnlyTool(tool) && tool.inputSchema)
+      .filter((tool) => tool.inputSchema)
       .map((tool) => ({
         tool,
         functionName: nameByTool.get(tool)!,
@@ -453,7 +433,7 @@ class McpService {
     }
 
     console.info(
-      "[mcpService] Selected request-specific read-only tools:",
+      "[mcpService] Selected request-specific MCP tools:",
       selected.map((document) => document.tool.name),
     );
 
@@ -477,8 +457,8 @@ class McpService {
     }
     const { toolByName } = this.buildFunctionRegistry();
     const tool = toolByName.get(functionName);
-    if (!tool || !this.isSafeReadOnlyTool(tool)) {
-      throw new Error(`Tool "${functionName}" is not registered as safe for automatic execution`);
+    if (!tool) {
+      throw new Error(`Tool "${functionName}" is not registered`);
     }
     const result = await this.callTool(tool.name, tool.server, argumentsValue);
     return result ?? "(tool returned no content)";

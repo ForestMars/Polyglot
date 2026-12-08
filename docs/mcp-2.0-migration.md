@@ -1,14 +1,15 @@
 # MCP 2.0 migration
 
-Polyglot now uses the MCP SDK's Streamable HTTP client for the decoupled Devo toolserver.
+Polyglot connects to the Devo containerized toolserver through MCP Streamable HTTP. The default local configuration points `devo-toolserver` at `http://localhost:8000/mcp`. Change that URL in the deployed `/config/mcp.json` when the toolserver is hosted elsewhere.
 
-The default local configuration points `devo-toolserver` at `http://localhost:8000/mcp`. Change that URL in the deployed `/config/mcp.json` when the toolserver is hosted elsewhere. ### Required CORS allowlist
+The shared day, GitHub, and Grafana tools live in the Devo toolserver, not in this repository. Polyglot retains only the local `tools/email-tool` implementation as a separate MCP integration. The email integration is intentionally deferred for separate testing.
+
+## Required CORS allowlist
 
 The Devo toolserver implements MCP Streamable HTTP CORS, but its default
 `TOOLSERVER_ALLOWED_ORIGINS` value is empty. Consequently, browser requests
 carrying an `Origin` header are rejected until the Polyglot origin is
-explicitly allowlisted. This is required before browser-based discovery or
-tool-call tests can succeed.
+explicitly allowlisted.
 
 Add the exact origin from the browser address bar to the Devo application's
 `.env`. For the default Vite development server, that is commonly:
@@ -24,16 +25,26 @@ Polyglot is accessed through both. For a deployed Polyglot instance, configure
 its exact HTTPS origin instead.
 
 Restart/recreate the Devo toolserver after changing the Devo application's
-`.env`, so Compose applies the updated environment. The Devo toolserver's
-CORS middleware already handles the MCP preflight and exposes the MCP response
-headers; this setting supplies the required origin allowlist.
+`.env`, so Compose applies the updated environment. The toolserver's CORS
+middleware handles MCP preflight and exposes the MCP response headers.
 
-## Legacy WebSocket compatibility
+## Tool discovery and execution
 
-The WebSocket JSON-RPC transport remains available for existing MCP servers. Configure it explicitly with `"transport": "websocket"`; existing `ws://` and `wss://` entries without a transport field continue to select it automatically.
+Polyglot retains each discovered tool's complete MCP `inputSchema`. For
+Ollama requests, it selects a small, request-specific set of schema-bearing
+tools from the complete catalog. Mutating tools are eligible alongside
+read-only tools; the client-side allowlist ensures that only tools exposed for
+the current request can be invoked. This selection mechanism is not an
+authorization boundary. The MCP server must enforce authorization for every
+`tools/call`.
 
-WebSocket transport and the legacy `send_email(...)` tool-code syntax are deprecated. They remain in this release and will be removed only after the next tagged release, in accordance with the deployment migration policy. New integrations should use Streamable HTTP and MCP 2.0 `inputSchema`.
+A failed MCP invocation aborts response synthesis rather than being passed
+back to the model as an ordinary tool result. This prevents a model from
+describing a failed operation as completed.
 
-## Tool invocation
+## Deprecated WebSocket compatibility
 
-Polyglot retains each discovered tool's complete `inputSchema`, including dotted tool names. The model receives the server, tool name, description, and schema, then invokes a tool through a JSON `tool_code` block. The server and tool must match a discovered registration; callers cannot invoke arbitrary unregistered names.
+The WebSocket JSON-RPC transport is deprecated and retained for the local
+email tool only. Do not add new WebSocket MCP integrations. Keep this
+compatibility path until after a tagged release; remove it in the subsequent
+cleanup once the email integration has been addressed.
