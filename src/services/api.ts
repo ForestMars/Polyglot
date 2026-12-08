@@ -153,13 +153,17 @@ export class ApiService {
         role: message.role,
         content: message.content,
       }));
-      if (tools.length > 0) {
-        conversation.unshift({
-          role: "system",
-          content:
-            "MCP tool instructions: Use an available tool when the user asks you to perform an operation it supports. Never claim or imply that an operation succeeded unless the corresponding tool call returned a successful result. Tool results are authoritative. If a tool call fails, report that failure; do not describe the requested operation as completed.",
-        });
-      }
+      const hasVerifiedMcpResult = conversation.some(
+        (message) =>
+          message.role === "user" &&
+          message.content.includes("Verified result from the Devo MCP tool"),
+      );
+      const mcpInstructions = tools.length > 0
+        ? "MCP execution instructions: Use an available tool when the user asks you to perform an operation it supports. If the relevant tool is not available, say that you did not execute the operation. Never claim or imply that an operation succeeded unless the corresponding tool call returned a successful result. Tool results are authoritative. If a tool call fails, report that failure; do not describe the requested operation as completed."
+        : hasVerifiedMcpResult
+          ? "MCP execution instructions: A verified MCP tool result is included in the latest user message. Treat it as authoritative and do not claim operations beyond those it confirms."
+          : "MCP execution instructions: No MCP tools were available for this turn. You may answer general questions, but do not claim to have created, updated, commented on, closed, sent, or otherwise changed any external resource. State clearly that no external operation was executed.";
+      conversation.unshift({ role: "system", content: mcpInstructions });
       const allowedFunctionNames = tools.map((tool) => tool.function.name);
       const maxToolRounds = 5;
       const startedAt = Date.now();

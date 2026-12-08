@@ -156,6 +156,10 @@ describe("ApiService native Ollama tool-calling loop", () => {
     });
 
     expect(response.content).toBe("Hello.");
+    expect(mocks.chat.mock.calls[0][0].messages[0]).toMatchObject({
+      role: "system",
+      content: expect.stringContaining("No MCP tools were available for this turn"),
+    });
     expect(mocks.chat).toHaveBeenCalledTimes(1);
     expect(mocks.chat.mock.calls[0][0]).not.toHaveProperty("tools");
   });
