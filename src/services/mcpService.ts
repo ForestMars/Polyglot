@@ -569,7 +569,7 @@ class McpService {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(server.url);
       let settled = false;
-      let timeout: ReturnType<typeof setTimeout>;
+
 
       const finishError = (error: unknown) => {
         if (settled) return;
@@ -597,7 +597,7 @@ class McpService {
       // A connection can fail before onopen starts awaiting discovery.
       void toolDiscoveryPromise.catch(() => undefined);
 
-      timeout = setTimeout(() => {
+      const timeout = setTimeout(() => {
         finishError(new Error(
           `MCP WebSocket server "${server.name}" did not open and complete tools/list within ${MCP_SERVER_CONNECT_TIMEOUT_MS}ms`,
         ));
