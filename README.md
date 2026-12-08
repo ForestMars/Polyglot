@@ -63,11 +63,11 @@ A modern, elegant AI chat interface built with React, TypeScript, and Tailwind C
 
 ## MCP Tooling
 
-Polyglot connects to the external Devo containerized toolserver for the shared day, GitHub, and Grafana catalog. The local `tools/email-tool` remains a separate integration and is intentionally retained for later validation. Polyglot no longer ships standalone implementations of the other MCP tools.
+Polyglot connects to the external Devo containerized toolserver for the shared day, GitHub, and Grafana catalog. The local `tools/email-tool` remains configured as a separate integration, but automatic model exposure is deliberately disabled until it is tested separately. Polyglot no longer ships standalone implementations of the other MCP tools.
 
 For Ollama, Polyglot selects a small, request-specific set of tools from the discovered MCP catalog. All schema-bearing tools are eligible, including operations that create, update, comment on, or close resources. The client verifies that the model only invokes a tool exposed for that request and dispatches it to the exact server/tool registration.
 
-Request-scoped exposure is not authorization. MCP annotations such as `readOnlyHint` are metadata, not access-control decisions. Each MCP server remains responsible for authenticating and authorizing every `tools/call`, including calls made outside the model-driven path. A failed tool invocation aborts response synthesis so the model cannot turn an execution error into a success claim.
+Request-scoped exposure is not authorization. MCP annotations such as `readOnlyHint` are metadata, not access-control decisions. Each MCP server remains responsible for authenticating and authorizing every `tools/call`, including calls made outside the model-driven path. A failed tool invocation aborts response synthesis instead of passing an error payload back to the model. When no tools are available, the model also receives an explicit instruction not to claim external actions were performed.
 
 ## Development
 Full documentation at https://polyglot.gitbook.io/polyglot/

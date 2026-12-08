@@ -112,7 +112,19 @@ describe("ApiService native Ollama tool-calling loop", () => {
   });
 
 
-  it("aborts synthesis when an MCP tool invocation fails", async () => {
+  it("aborts synthesis when a GitHub write invocation fails", async () => {
+    const createIssueTool: OllamaTool = {
+      type: "function",
+      function: {
+        name: "mcp_devo_toolserver_github_create_issue",
+        description: "Create a GitHub issue",
+        parameters: {
+          type: "object",
+          properties: { title: { type: "string" }, body: { type: "string" } },
+          required: ["title"],
+        },
+      },
+    };
     mocks.chat.mockResolvedValueOnce({
       model: "qwen2.5:7b",
       created_at: "2026-12-07T12:00:00.000Z",
@@ -121,8 +133,8 @@ describe("ApiService native Ollama tool-calling loop", () => {
         content: "",
         tool_calls: [{
           function: {
-            name: tool.function.name,
-            arguments: { query: "", state: "open" },
+            name: createIssueTool.function.name,
+            arguments: { title: "Test issue", body: "Test body" },
           },
         }],
       },
@@ -134,11 +146,15 @@ describe("ApiService native Ollama tool-calling loop", () => {
       provider: "ollama",
       model: "qwen2.5:7b",
       messages: [{ role: "user", content: "Create a GitHub issue" }],
-      tools: [tool],
+      tools: [createIssueTool],
     })).rejects.toThrow("GitHub API rejected the operation");
 
     expect(mocks.chat).toHaveBeenCalledTimes(1);
-    expect(mocks.callModelTool).toHaveBeenCalledTimes(1);
+    expect(mocks.callModelTool).toHaveBeenCalledWith(
+      createIssueTool.function.name,
+      { title: "Test issue", body: "Test body" },
+      [createIssueTool.function.name],
+    );
   });
 
   it("does not send a tool catalog when no candidates were selected", async () => {

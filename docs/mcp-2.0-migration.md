@@ -2,7 +2,7 @@
 
 Polyglot connects to the Devo containerized toolserver through MCP Streamable HTTP. The default local configuration points `devo-toolserver` at `http://localhost:8000/mcp`. Change that URL in the deployed `/config/mcp.json` when the toolserver is hosted elsewhere.
 
-The shared day, GitHub, and Grafana tools live in the Devo toolserver, not in this repository. Polyglot retains only the local `tools/email-tool` implementation as a separate MCP integration. The email integration is intentionally deferred for separate testing.
+The shared day, GitHub, and Grafana tools live in the Devo toolserver, not in this repository. Polyglot retains only the local `tools/email-tool` implementation as a separate MCP integration. The email server remains in `config/mcp.json`, but its tools are deliberately excluded from automatic model exposure until the integration receives separate testing.
 
 ## Required CORS allowlist
 
@@ -39,8 +39,9 @@ authorization boundary. The MCP server must enforce authorization for every
 `tools/call`.
 
 A failed MCP invocation aborts response synthesis rather than being passed
-back to the model as an ordinary tool result. This prevents a model from
-describing a failed operation as completed.
+back to the model as an ordinary tool result. When no tools are available, the
+model receives an explicit instruction not to claim that an external operation
+was executed.
 
 ## Deprecated WebSocket compatibility
 

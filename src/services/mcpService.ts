@@ -367,11 +367,12 @@ class McpService {
     if (!message.trim()) return [];
 
     const { nameByTool } = this.buildFunctionRegistry();
-    // All schema-bearing tools from configured servers are eligible for
-    // request-scoped model selection, including mutating operations. This is
-    // exposure, not authorization; the MCP server owns call authorization.
+    // Expose the complete Devo catalog, including mutations. Keep the local
+    // email integration out of automatic model selection until its separate
+    // validation is complete. This is exposure, not authorization; each MCP
+    // server owns call authorization.
     const documents: ToolDocument[] = this.tools
-      .filter((tool) => tool.inputSchema)
+      .filter((tool) => tool.server !== "email-tool" && tool.inputSchema)
       .map((tool) => ({
         tool,
         functionName: nameByTool.get(tool)!,

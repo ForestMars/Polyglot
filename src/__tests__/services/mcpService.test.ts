@@ -457,6 +457,58 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     });
   });
 
+  it("keeps the local email tool out of automatic model selection until it is separately tested", async () => {
+    mocks.configuredServers = [
+      {
+        name: "devo-toolserver",
+        description: "Devo containerized MCP toolserver",
+        url: "http://localhost:8000/mcp",
+        transport: "streamable-http",
+      },
+      {
+        name: "email-tool",
+        description: "Local email MCP server",
+        url: "http://email.local/mcp",
+        transport: "streamable-http",
+      },
+    ];
+    mocks.serverBehaviors["email.local"] = {
+      tools: [{
+        name: "send_email",
+        description: "Send an email",
+        inputSchema: {
+          type: "object",
+          properties: {
+            to: { type: "string" },
+            subject: { type: "string" },
+            body: { type: "string" },
+          },
+          required: ["to", "subject", "body"],
+        },
+      }],
+    };
+
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    expect(mcpService.getAvailableTools()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "send_email", server: "email-tool" }),
+      ]),
+    );
+
+    const tools = await mcpService.getModelToolsForMessage(
+      "Send an email and create a GitHub issue",
+      "http://localhost:11434",
+      5,
+      ["send_email", "github.create_issue"],
+    );
+
+    expect(tools.map((tool) => tool.function.name)).toEqual([
+      "mcp_devo_toolserver_github_create_issue",
+    ]);
+  });
+
   it("exposes and dispatches GitHub create, comment, and close operations", async () => {
     const { mcpService } = await import("@/services/mcpService");
     await mcpService.initialize();
