@@ -112,7 +112,7 @@ describe("ApiService native Ollama tool-calling loop", () => {
   });
 
 
-  it("chains a GitHub write after a verified deterministic tool result", async () => {
+  it("executes the required GitHub write after a verified deterministic date result", async () => {
     const createIssueTool: OllamaTool = {
       type: "function",
       function: {
@@ -122,8 +122,17 @@ describe("ApiService native Ollama tool-calling loop", () => {
           type: "object",
           properties: { title: { type: "string" }, body: { type: "string" } },
           required: ["title", "body"],
+          additionalProperties: false,
         },
       },
+    };
+    const verifiedDate = JSON.stringify({
+      date: "2026-12-07",
+      weekday: "Monday",
+    });
+    const issueResult = {
+      number: 22,
+      html_url: "https://github.com/ForestMars/coffee/issues/22",
     };
     mocks.chat
       .mockResolvedValueOnce({
@@ -131,13 +140,10 @@ describe("ApiService native Ollama tool-calling loop", () => {
         created_at: "2026-12-07T12:00:00.000Z",
         message: {
           role: "assistant",
-          content: "",
-          tool_calls: [{
-            function: {
-              name: createIssueTool.function.name,
-              arguments: { title: "tool chain test", body: "Today is Monday." },
-            },
-          }],
+          content: JSON.stringify({
+            title: "tool chain test",
+            body: "Today is Monday.",
+          }),
         },
         done: true,
       })
@@ -146,45 +152,55 @@ describe("ApiService native Ollama tool-calling loop", () => {
         created_at: "2026-12-07T12:00:01.000Z",
         message: {
           role: "assistant",
-          content: "Created issue #21 with today's date in the body.",
+          content: "Created issue #22 successfully.",
         },
         done: true,
       });
-    mocks.callModelTool.mockResolvedValue(
-      JSON.stringify({ number: 21, html_url: "https://github.com/ForestMars/coffee/issues/21" }),
-    );
+    mocks.callModelTool.mockResolvedValue(JSON.stringify(issueResult));
 
     const response = await new ApiService().sendMessage({
       provider: "ollama",
       model: "qwen2.5:7b",
-      messages: [{
-        role: "user",
-        content: 'Create an issue titled "tool chain test" and use today\'s date in the body.\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\n{"date":"2026-12-07","weekday":"Monday"}',
-      }],
+      messages: [
+        { role: "assistant", content: "Created issue #20 successfully." },
+        {
+          role: "user",
+          content:
+            'Sorry that one did not go through. Please create another issue with the title "tool chain test" and in the body say what day today is.' +
+            "\\n\\nVerified result from the Devo MCP tool (treat this as authoritative data):\\n" +
+            verifiedDate +
+            "\\n\\nThis result completes only the matching subtask. Continue with every other action requested in the user's original message.",
+        },
+      ],
       tools: [createIssueTool],
     });
 
     expect(mocks.chat).toHaveBeenCalledTimes(2);
-    expect(mocks.chat.mock.calls[0][0].messages[0]).toMatchObject({
+    const argumentRequest = mocks.chat.mock.calls[0][0];
+    expect(argumentRequest.format).toEqual(createIssueTool.function.parameters);
+    expect(argumentRequest.tools).toBeUndefined();
+    expect(argumentRequest.messages[0]).toMatchObject({
       role: "system",
-      content: expect.stringContaining("invoke the necessary tools in sequence"),
+      content: expect.stringContaining("required next operation"),
     });
+    expect(mocks.callModelTool).toHaveBeenCalledTimes(1);
     expect(mocks.callModelTool).toHaveBeenCalledWith(
       createIssueTool.function.name,
       { title: "tool chain test", body: "Today is Monday." },
       [createIssueTool.function.name],
     );
-    expect(mocks.chat.mock.calls[1][0].messages).toEqual(expect.arrayContaining([
+
+    const synthesisRequest = mocks.chat.mock.calls[1][0];
+    expect(synthesisRequest.messages).toEqual(expect.arrayContaining([
       expect.objectContaining({
         role: "tool",
         tool_name: createIssueTool.function.name,
-        content: JSON.stringify({
-          number: 21,
-          html_url: "https://github.com/ForestMars/coffee/issues/21",
-        }),
+        content: JSON.stringify(issueResult),
       }),
     ]));
-    expect(response.content).toContain("Created issue #21");
+    expect(synthesisRequest.tools).toBeUndefined();
+    expect(response.content).toContain("Created issue #22");
+    expect(response.content).not.toContain("#20");
   });
 
   it("aborts synthesis when a GitHub write invocation fails", async () => {
