@@ -20,18 +20,24 @@ const rIC = (cb: () => void) =>
 const App = () => {
   useEffect(() => {
     const startup = async () => {
-      // Step 1: Force critical core systems to initialize immediately
+      // Start MCP independently so a slow or failed persistence initialization
+      // cannot prevent tool discovery from beginning.
+      void mcpService.initialize()
+        .then(() => console.log("[startup] MCP initialization attempt finished"))
+        .catch((err) => console.error("[startup] MCP initialization failed:", err));
+
+      let syncInitialized = false;
       try {
         await initializeSync();
-        console.log('[startup] Sync protocol initialized');
-        
-        // Step 2: Initialize MCP / Ollama bridge now that the DB is ready
-        await mcpService.initialize();
-        console.log('[startup] MCP initialized');
+        syncInitialized = true;
+        console.log("[startup] Sync protocol initialized");
       } catch (err) {
-        console.error('[startup] Critical initialization failed:', err);
-        return;
+        console.error("[startup] Sync initialization failed:", err);
       }
+
+      // Preserve the existing rule that background sync/migration only runs
+      // after the persistence layer initializes successfully.
+      if (!syncInitialized) return;
 
       // Step 3: Defer non-critical network operations and migration until idle
       rIC(async () => {

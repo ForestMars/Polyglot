@@ -1,6 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+const MCP_CONFIG_FETCH_TIMEOUT_MS = 2_000;
+const MCP_SERVER_CONNECT_TIMEOUT_MS = 5_000;
+
 // src/services/mcpService.ts - Service that manages MCP connections
 interface McpServer {
   name: string;
@@ -106,12 +109,52 @@ class McpService {
   // Ready promise resolves when initialize() completes (successful or not)
   public ready: Promise<void>;
   private _resolveReady: (() => void) | null = null;
+  private initializationPromise: Promise<void> | null = null;
 
   constructor() {
     this.ready = new Promise((resolve) => { this._resolveReady = resolve; });
   }
 
-  async initialize() {
+  initialize(): Promise<void> {
+    if (!this.initializationPromise) {
+      this.initializationPromise = this.initializeInternal().finally(() => {
+        // Readiness means the initialization attempt has settled, even when an
+        // unexpected error aborts it. Callers still handle missing connections.
+        this._resolveReady?.();
+        this._resolveReady = null;
+      });
+    }
+    return this.initializationPromise;
+  }
+
+  private async fetchMcpServers(url: string): Promise<{ response: Response; servers?: McpServer[] }> {
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+
+    const request = (async () => {
+      const response = await fetch(url, { signal: controller.signal });
+      return {
+        response,
+        servers: response.ok ? parseMcpServers(await response.json()) : undefined,
+      };
+    })();
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`MCP config request timed out after ${MCP_CONFIG_FETCH_TIMEOUT_MS}ms: ${url}`));
+      }, MCP_CONFIG_FETCH_TIMEOUT_MS);
+    });
+
+    try {
+      // The deadline covers both fetching the response and parsing its JSON body.
+      return await Promise.race([request, timeoutPromise]);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+    }
+  }
+
+  private async initializeInternal() {
     console.log('🔌 Initializing MCP service...');
 
     const runtimeEnv = (import.meta as PolyglotImportMeta).env;
@@ -120,15 +163,15 @@ class McpService {
     // Load servers from /config/mcp.json (served by the app). Do not hardcode local servers here.
     try {
       console.log('🌐 Attempting to fetch /config/mcp.json...');
-      const resp = await fetch('/config/mcp.json');
+      const { response: resp, servers } = await this.fetchMcpServers('/config/mcp.json');
       if (!resp.ok) {
         console.warn(`⚠️ /config/mcp.json returned HTTP ${resp.status}; attempting fallback to sync server...`);
         // Try fallback to sync server which may be serving the config
         const fallbackUrl = `${syncEndpoint.replace(/\/$/, "")}/config/mcp.json`;
         try {
-          const resp2 = await fetch(fallbackUrl);
+          const { response: resp2, servers } = await this.fetchMcpServers(fallbackUrl);
           if (resp2.ok) {
-            this.servers = parseMcpServers(await resp2.json());
+            this.servers = servers ?? [];
             console.log("📥 Loaded MCP config from sync server:", this.servers.map((server) => server.name));
           } else {
             console.warn('⚠️ Sync server did not serve config; no MCP servers will be configured.');
@@ -139,7 +182,7 @@ class McpService {
           this.servers = [];
         }
       } else {
-        this.servers = parseMcpServers(await resp.json());
+        this.servers = servers ?? [];
         console.log("📥 Loaded MCP config from /config/mcp.json:", this.servers.map((server) => server.name));
       }
     } catch (err) {
@@ -147,9 +190,9 @@ class McpService {
       // Try the same sync-server fallback if the primary config fetch failed.
       try {
         const fallbackUrl = `${syncEndpoint.replace(/\/$/, "")}/config/mcp.json`;
-        const resp2 = await fetch(fallbackUrl);
+        const { response: resp2, servers } = await this.fetchMcpServers(fallbackUrl);
         if (resp2.ok) {
-          this.servers = parseMcpServers(await resp2.json());
+          this.servers = servers ?? [];
           console.log("📥 Loaded MCP config from sync server:", this.servers.map((server) => server.name));
         } else {
           console.warn('⚠️ Sync server did not serve config; no MCP servers will be configured.');
@@ -165,8 +208,9 @@ class McpService {
     // If no servers were provided in config, do not auto-detect or hardcode any local servers.
     // Operator (or deployment) should provide `/config/mcp.json` listing local tool servers when needed.
 
-    // Connect to all configured servers
-    for (const server of this.servers) {
+    // Connect independently and concurrently. A server that stalls or fails
+    // must not prevent other configured servers from becoming available.
+    await Promise.allSettled(this.servers.map(async (server) => {
       console.log(`🔗 Attempting to connect to ${server.name} at ${server.url}...`);
       try {
         await this.connectToServer(server);
@@ -174,15 +218,32 @@ class McpService {
       } catch (error) {
         console.error(`❌ Failed to connect to ${server.name}:`, error);
       }
-    }
+    }));
 
     console.log(`🛠️ MCP initialization complete. Total tools available: ${this.tools.length}`);
 
     // Tool metadata remains in the client-side registry. It is retrieved per
     // request and never serialized wholesale into the model's system prompt.
     this.embeddingCache.clear();
+  }
 
-    this._resolveReady?.();
+  /**
+   * Wait for MCP initialization to settle without allowing a request to hang.
+   * A settled attempt does not guarantee every configured server connected;
+   * tool execution reports missing-server and invocation errors separately.
+   */
+  async waitUntilReady(timeoutMs = 1500): Promise<boolean> {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.ready.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timeout = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+    }
   }
 
   /**
@@ -193,24 +254,61 @@ class McpService {
     return this.tools;
   }
 
+  /**
+   * This is an exposure heuristic, not authorization. MCP annotations are
+   * descriptive hints and may only be relied on for operator-trusted servers.
+   * Every MCP server must enforce authorization for every tools/call itself;
+   * hiding a tool here does not protect deterministic routes or other clients.
+   */
   private isSafeReadOnlyTool(tool: McpTool): boolean {
     if (tool.annotations?.destructiveHint === true) return false;
     if (tool.annotations?.readOnlyHint === true) return true;
     if (tool.annotations?.readOnlyHint === false) return false;
 
-    // Devo's current tool catalog does not annotate every tool yet. Until it
-    // does, automatically expose only conventional read/query operations.
+    // Tool names are not an authorization signal. For unannotated tools,
+    // default-deny anything outside a narrow read-shaped naming convention.
     const action = tool.name.split(".").pop()?.toLowerCase() ?? "";
-    return /^(get|list|search|query|check|describe|analyze|suggest|validate|render|generate)(_|$)/.test(action) ||
-      action === "get" ||
+    const containsMutationVerb =
+      /(?:^|_)(create|update|delete|remove|write|send|post|put|patch|set|reset|close|apply|execute|run|trigger|provision|import|export|upload|download|install|uninstall|enable|disable)(?:_|$)/.test(action);
+    if (containsMutationVerb) return false;
+
+    return /^(get|list|search|query|check|describe|read)(?:_[a-z0-9]+)*$/.test(action) ||
       action === "user_info" ||
-      /_read$/.test(action);
+      /^[a-z0-9]+(?:_[a-z0-9]+)*_read$/.test(action);
   }
 
-  private functionName(tool: McpTool): string {
-    const server = tool.server.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-    const name = tool.name.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-    return `mcp_${server}_${name}`.slice(0, 64);
+  private buildFunctionRegistry(): {
+    nameByTool: Map<McpTool, string>;
+    toolByName: Map<string, McpTool>;
+  } {
+    const nameByTool = new Map<McpTool, string>();
+    const toolByName = new Map<string, McpTool>();
+    const sortedTools = [...this.tools].sort((left, right) =>
+      `${left.server}\u0000${left.name}`.localeCompare(
+        `${right.server}\u0000${right.name}`,
+      ),
+    );
+
+    for (const tool of sortedTools) {
+      const server = tool.server.toLowerCase().replace(/[^a-z0-9_]/g, "_");
+      const name = tool.name.toLowerCase().replace(/[^a-z0-9_]/g, "_");
+      const baseName = `mcp_${server}_${name}`.slice(0, 64);
+      let functionName = baseName;
+      let suffix = 1;
+
+      // Sanitization and the 64-character limit can collapse distinct MCP
+      // identities. Allocate a stable suffix rather than allowing misdispatch.
+      while (toolByName.has(functionName)) {
+        const suffixText = `_${suffix}`;
+        suffix += 1;
+        functionName = `${baseName.slice(0, 64 - suffixText.length)}${suffixText}`;
+      }
+
+      nameByTool.set(tool, functionName);
+      toolByName.set(functionName, tool);
+    }
+
+    return { nameByTool, toolByName };
   }
 
   private toolDocument(tool: McpTool): string {
@@ -291,11 +389,12 @@ class McpService {
   ): Promise<OllamaFunctionTool[]> {
     if (!message.trim()) return [];
 
+    const { nameByTool } = this.buildFunctionRegistry();
     const documents: ToolDocument[] = this.tools
       .filter((tool) => this.isSafeReadOnlyTool(tool) && tool.inputSchema)
       .map((tool) => ({
         tool,
-        functionName: this.functionName(tool),
+        functionName: nameByTool.get(tool)!,
         text: this.toolDocument(tool),
       }));
 
@@ -376,7 +475,8 @@ class McpService {
     if (!allowedFunctionNames.includes(functionName)) {
       throw new Error(`Tool "${functionName}" was not exposed for this request`);
     }
-    const tool = this.tools.find((candidate) => this.functionName(candidate) === functionName);
+    const { toolByName } = this.buildFunctionRegistry();
+    const tool = toolByName.get(functionName);
     if (!tool || !this.isSafeReadOnlyTool(tool)) {
       throw new Error(`Tool "${functionName}" is not registered as safe for automatic execution`);
     }
@@ -401,10 +501,27 @@ class McpService {
       { capabilities: {} }
     );
     const httpTransport = new StreamableHTTPClientTransport(new URL(server.url));
+    let active = true;
+    let closed = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
 
-    try {
+    const closeClient = () => {
+      if (closed) return;
+      closed = true;
+      // Closing is best-effort: a transport that has already stalled must not
+      // make service initialization wait on its own cleanup.
+      void client.close().catch((error) =>
+        console.warn(`[mcpService] Failed to close server "${server.name}":`, error),
+      );
+    };
+
+    const connectionAttempt = (async () => {
       await client.connect(httpTransport);
+      if (!active) return;
+
       const response = await client.listTools();
+      if (!active) return;
+
       const serverTools: McpTool[] = response.tools.map((tool) => ({
         ...tool,
         description: tool.description ?? "",
@@ -412,15 +529,35 @@ class McpService {
         // Keep MCP 2.0 inputSchema intact; do not reduce it to a parameter-name list.
         inputSchema: tool.inputSchema as Record<string, unknown>,
       }));
-      this.tools.push(...serverTools);
+      this.tools = [
+        ...this.tools.filter((tool) => tool.server !== server.name),
+        ...serverTools,
+      ];
       this.connections.set(server.name, client);
       console.log(
         `🛠️ Received ${serverTools.length} MCP 2.0 tools from ${server.name}:`,
         serverTools.map((tool) => tool.name)
       );
+    })();
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => {
+        active = false;
+        closeClient();
+        reject(new Error(
+          `MCP server "${server.name}" did not connect and complete tools/list within ${MCP_SERVER_CONNECT_TIMEOUT_MS}ms`,
+        ));
+      }, MCP_SERVER_CONNECT_TIMEOUT_MS);
+    });
+
+    try {
+      await Promise.race([connectionAttempt, timeoutPromise]);
     } catch (error) {
-      await client.close().catch(() => undefined);
+      active = false;
+      closeClient();
       throw error;
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
     }
   }
 
@@ -431,38 +568,70 @@ class McpService {
   private async connectWebSocketToServer(server: McpServer): Promise<void> {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(server.url);
+      let settled = false;
+
+
+      const finishError = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+
+        const pending = this.pendingToolDiscovery.get(server.name);
+        if (pending) {
+          this.pendingToolDiscovery.delete(server.name);
+          pending.reject(error);
+        }
+        this.connections.delete(server.name);
+        this.tools = this.tools.filter((tool) => tool.server !== server.name);
+        try {
+          ws.close();
+        } catch {
+          // The socket may already be closed.
+        }
+        reject(error);
+      };
 
       const toolDiscoveryPromise = new Promise<void>((resolveTools, rejectTools) => {
         this.pendingToolDiscovery.set(server.name, { resolve: resolveTools, reject: rejectTools });
-        setTimeout(() => {
-          if (this.pendingToolDiscovery.has(server.name)) {
-            this.pendingToolDiscovery.delete(server.name);
-            rejectTools(new Error(`Tool discovery timeout for ${server.name}`));
-          }
-        }, 10000);
       });
+      // A connection can fail before onopen starts awaiting discovery.
+      void toolDiscoveryPromise.catch(() => undefined);
+
+      const timeout = setTimeout(() => {
+        finishError(new Error(
+          `MCP WebSocket server "${server.name}" did not open and complete tools/list within ${MCP_SERVER_CONNECT_TIMEOUT_MS}ms`,
+        ));
+      }, MCP_SERVER_CONNECT_TIMEOUT_MS);
 
       ws.onopen = async () => {
+        if (settled) return;
         console.log(`🟢 Legacy WebSocket connection established to ${server.name}`);
         this.connections.set(server.name, ws);
         this.discoverTools(server.name);
         try {
           await toolDiscoveryPromise;
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
           resolve();
         } catch (error) {
-          reject(error);
+          finishError(error);
         }
       };
 
-      ws.onerror = (error) => {
-        if (this.pendingToolDiscovery.has(server.name)) {
-          this.pendingToolDiscovery.delete(server.name);
+      ws.onerror = (error) => finishError(error);
+      ws.onclose = () => {
+        if (!settled) {
+          finishError(new Error(`MCP WebSocket server "${server.name}" closed before tool discovery completed`));
         }
-        reject(error);
       };
 
       ws.onmessage = (event) => {
-        this.handleMessage(server.name, JSON.parse(event.data));
+        try {
+          this.handleMessage(server.name, JSON.parse(event.data));
+        } catch (error) {
+          finishError(error);
+        }
       };
     });
   }
@@ -481,9 +650,12 @@ class McpService {
 
   /** @deprecated Legacy WebSocket JSON-RPC response handler. */
   private handleMessage(serverName: string, message: LegacyRpcMessage) {
-    const serverTools = legacyMessageTools(message.result?.tools, serverName);
-    if (serverTools.length > 0) {
-      this.tools.push(...serverTools);
+    if (Array.isArray(message.result?.tools)) {
+      const serverTools = legacyMessageTools(message.result.tools, serverName);
+      this.tools = [
+        ...this.tools.filter((tool) => tool.server !== serverName),
+        ...serverTools,
+      ];
       const pending = this.pendingToolDiscovery.get(serverName);
       if (pending) {
         this.pendingToolDiscovery.delete(serverName);

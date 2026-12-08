@@ -101,6 +101,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [security-audit, code-quality]
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         build-mode: [development, production]
@@ -161,6 +162,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [code-quality]
+    if: ${{ !cancelled() }}
     
     # Future-proofing: Add services when you implement backend
     # services:

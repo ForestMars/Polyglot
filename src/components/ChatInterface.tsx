@@ -18,6 +18,8 @@ import { runRAGPipeline } from "@/services/rag/ragPipeline";
 
 const FORCE_ENABLE_RAG = false;
 const RAG_DISTANCE_THRESHOLD = 0.3;
+const MCP_READY_TIMEOUT_MS = 10_000;
+const MCP_CANDIDATE_READY_TIMEOUT_MS = 1500;
 
 // Default providers configuration
 const DEFAULT_PROVIDERS = [
@@ -364,16 +366,15 @@ export const ChatInterface = () => {
       const toolRoute = await messageRouter.routeMessage(userInput, messages);
       console.log("[chat] Deterministic MCP route:", toolRoute);
 
-      if (toolRoute.useMCP) {
-        // A deterministic tool call must wait until the MCP catalog and
-        // server connection have finished initialization before execution.
-        await mcpService.ready;
-      } else {
-        // Keep semantic candidate discovery bounded for ordinary requests.
-        await Promise.race([
-          mcpService.ready,
-          new Promise((resolve) => setTimeout(resolve, 1500)),
-        ]);
+      // Never let tool routing wait indefinitely for MCP startup. Explicit
+      // deterministic requests fail clearly; ordinary discovery remains best-effort.
+      const mcpReady = await mcpService.waitUntilReady(
+        toolRoute.useMCP ? MCP_READY_TIMEOUT_MS : MCP_CANDIDATE_READY_TIMEOUT_MS,
+      );
+      if (toolRoute.useMCP && !mcpReady) {
+        throw new Error(
+          "MCP initialization did not complete within 10 seconds. Check the MCP server configuration and connection.",
+        );
       }
 
       const mcpResult = toolRoute.useMCP

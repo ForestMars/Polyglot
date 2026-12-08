@@ -2,13 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   clients: [] as Array<{ callTool: ReturnType<typeof vi.fn> }>,
+  calls: [] as Array<{ server: string; tool: string }>,
+  configuredServers: null as null | Array<{
+    name: string;
+    description: string;
+    url: string;
+    transport: "streamable-http" | "websocket";
+  }>,
+  serverBehaviors: {} as Record<string, {
+    connect?: () => Promise<void>;
+    tools?: Array<Record<string, unknown>>;
+  }>,
 }));
 
 vi.mock("@modelcontextprotocol/sdk/client/index.js", () => {
-  class MockClient {
-    connect = vi.fn().mockResolvedValue(undefined);
-    listTools = vi.fn().mockResolvedValue({
-      tools: [
+  const defaultTools = [
         {
           name: "day.get",
           description: "Get today's date and weekday in the client timezone",
@@ -41,9 +49,53 @@ vi.mock("@modelcontextprotocol/sdk/client/index.js", () => {
             required: ["title"],
           },
         },
-      ],
+        {
+          name: "foo.bar_read",
+          description: "Read the first collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
+        {
+          name: "foo_bar.read",
+          description: "Read the second collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
+        {
+          name: `get_${"x".repeat(50)}_read`,
+          description: "Read the first long-name collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
+        {
+          name: `get_${"x".repeat(50)}_read_other`,
+          description: "Read the second long-name collision fixture",
+          inputSchema: { type: "object", properties: {} },
+        },
+        ...[
+          "grafana.dashboard_read",
+          "grafana.generate_report",
+          "grafana.validate_provisioning_file",
+          "grafana.render_dashboard",
+          "grafana.suggest_alert",
+          "github.get_or_create_user",
+          "github.list_and_delete_issues",
+        ].map((name) => ({
+          name,
+          description: `Unannotated tool ${name}`,
+          inputSchema: { type: "object", properties: {} },
+        })),
+
+  ];
+
+  class MockClient {
+    private host = "";
+    connect = vi.fn().mockImplementation(async (transport: { url: URL }) => {
+      this.host = transport.url.host;
+      await mocks.serverBehaviors[this.host]?.connect?.();
     });
+    listTools = vi.fn().mockImplementation(async () => ({
+      tools: mocks.serverBehaviors[this.host]?.tools ?? defaultTools,
+    }));
     callTool = vi.fn().mockImplementation(async ({ name }: { name: string }) => {
+      mocks.calls.push({ server: this.host, tool: name });
       if (name === "github.search_issues") {
         return {
           content: [{ type: "text", text: "Found 18 open issues." }],
@@ -78,6 +130,9 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
   beforeEach(() => {
     vi.resetModules();
     mocks.clients.length = 0;
+    mocks.calls.length = 0;
+    mocks.configuredServers = null;
+    mocks.serverBehaviors = {};
 
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -104,7 +159,7 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
       return {
         ok: true,
         json: async () => ({
-          servers: [
+          servers: mocks.configuredServers ?? [
             {
               name: "devo-toolserver",
               description: "Devo MCP toolserver",
@@ -118,6 +173,7 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -131,11 +187,92 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
       "day.get",
       "github.search_issues",
       "github.create_issue",
+      "foo.bar_read",
+      "foo_bar.read",
+      `get_${"x".repeat(50)}_read`,
+      `get_${"x".repeat(50)}_read_other`,
+      "grafana.dashboard_read",
+      "grafana.generate_report",
+      "grafana.validate_provisioning_file",
+      "grafana.render_dashboard",
+      "grafana.suggest_alert",
+      "github.get_or_create_user",
+      "github.list_and_delete_issues",
     ]);
     expect(tools[0].inputSchema).toMatchObject({
       type: "object",
       required: ["timezone"],
     });
+  });
+
+  it("bounds readiness waits and reports when initialization has settled", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(false);
+
+    await mcpService.initialize();
+
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(true);
+  });
+
+  it("settles readiness when the MCP configuration cannot be fetched", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    vi.mocked(fetch).mockRejectedValue(new Error("MCP config unavailable"));
+
+    await expect(mcpService.initialize()).resolves.toBeUndefined();
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(true);
+    expect(mcpService.getAvailableTools()).toEqual([]);
+  });
+
+  it("bounds configuration fetches when both config endpoints stall", async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockImplementation(() => new Promise<Response>(() => undefined));
+
+    const { mcpService } = await import("@/services/mcpService");
+    const initialization = mcpService.initialize();
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(initialization).resolves.toBeUndefined();
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(true);
+    expect(mcpService.getAvailableTools()).toEqual([]);
+  });
+
+  it("times out a stalled server without blocking healthy server discovery", async () => {
+    vi.useFakeTimers();
+    mocks.configuredServers = [
+      {
+        name: "stalled",
+        description: "Server that never completes initialize",
+        url: "http://stalled.local/mcp",
+        transport: "streamable-http",
+      },
+      {
+        name: "healthy",
+        description: "Healthy independent MCP server",
+        url: "http://healthy.local/mcp",
+        transport: "streamable-http",
+      },
+    ];
+    mocks.serverBehaviors["stalled.local"] = {
+      connect: () => new Promise<void>(() => undefined),
+    };
+    mocks.serverBehaviors["healthy.local"] = {
+      tools: [{
+        name: "search_read",
+        description: "Search healthy server data",
+        inputSchema: { type: "object", properties: {} },
+      }],
+    };
+
+    const { mcpService } = await import("@/services/mcpService");
+    const initialization = mcpService.initialize();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(initialization).resolves.toBeUndefined();
+    await expect(mcpService.waitUntilReady(1)).resolves.toBe(true);
+    expect(mcpService.getAvailableTools()).toEqual([
+      expect.objectContaining({ name: "search_read", server: "healthy" }),
+    ]);
   });
 
   it("exposes only the semantically relevant read-only tool with its native schema", async () => {
@@ -175,6 +312,118 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
 
     expect(tools.map((tool) => tool.function.name)).toEqual([
       "mcp_devo_toolserver_github_search_issues",
+    ]);
+  });
+
+  it("assigns unique function names and dispatches colliding names to the exact MCP tools", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const originalNames = [
+      "foo.bar_read",
+      "foo_bar.read",
+      `get_${"x".repeat(50)}_read`,
+      `get_${"x".repeat(50)}_read_other`,
+    ];
+    const tools = await mcpService.getModelToolsForMessage(
+      "Read these tools",
+      "http://localhost:11434",
+      5,
+      originalNames,
+    );
+    const functionNames = tools.map((tool) => tool.function.name);
+
+    expect(tools).toHaveLength(4);
+    expect(new Set(functionNames).size).toBe(4);
+
+    await Promise.all(
+      functionNames.map((functionName) =>
+        mcpService.callModelTool(functionName, {}, functionNames),
+      ),
+    );
+
+    const calledNames = mocks.calls.map((call) => call.tool).sort();
+    expect(calledNames).toEqual([...originalNames].sort());
+  });
+
+  it("keeps normalized function names unique across MCP servers and dispatches to the exact server", async () => {
+    mocks.configuredServers = [
+      {
+        name: "foo_bar",
+        description: "First collision server",
+        url: "http://foo-bar.local/mcp",
+        transport: "streamable-http",
+      },
+      {
+        name: "foo",
+        description: "Second collision server",
+        url: "http://foo.local/mcp",
+        transport: "streamable-http",
+      },
+    ];
+    mocks.serverBehaviors["foo-bar.local"] = {
+      tools: [{
+        name: "baz_read",
+        description: "Read from the first server",
+        inputSchema: { type: "object", properties: {} },
+      }],
+    };
+    mocks.serverBehaviors["foo.local"] = {
+      tools: [{
+        name: "bar_baz_read",
+        description: "Read from the second server",
+        inputSchema: { type: "object", properties: {} },
+      }],
+    };
+
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const tools = await mcpService.getModelToolsForMessage(
+      "Read from both servers",
+      "http://localhost:11434",
+      5,
+      ["baz_read", "bar_baz_read"],
+    );
+    const functionNames = tools.map((tool) => tool.function.name);
+
+    expect(tools).toHaveLength(2);
+    expect(new Set(functionNames).size).toBe(2);
+
+    await Promise.all(
+      functionNames.map((functionName) =>
+        mcpService.callModelTool(functionName, {}, functionNames),
+      ),
+    );
+
+    expect(mocks.calls).toEqual(expect.arrayContaining([
+      { server: "foo-bar.local", tool: "baz_read" },
+      { server: "foo.local", tool: "bar_baz_read" },
+    ]));
+  });
+
+  it("uses a narrow read-only fallback for unannotated tools", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const candidates = [
+      "grafana.dashboard_read",
+      "grafana.generate_report",
+      "grafana.validate_provisioning_file",
+      "grafana.render_dashboard",
+      "grafana.suggest_alert",
+      "github.get_or_create_user",
+      "github.list_and_delete_issues",
+    ];
+    const tools = await mcpService.getModelToolsForMessage(
+      "Read the dashboard",
+      "http://localhost:11434",
+      5,
+      candidates,
+    );
+
+    expect(tools.map((tool) => tool.function.name)).toEqual([
+      "mcp_devo_toolserver_grafana_dashboard_read",
     ]);
   });
 
