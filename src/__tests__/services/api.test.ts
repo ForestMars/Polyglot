@@ -232,6 +232,128 @@ describe("ApiService native Ollama tool-calling loop", () => {
     );
   });
 
+  it("rejects a prose-only write success claim when the matching tool never runs", async () => {
+    const createIssueTool: OllamaTool = {
+      type: "function",
+      function: {
+        name: "mcp_devo_toolserver_github_create_issue",
+        description: "Create a GitHub issue",
+        parameters: {
+          type: "object",
+          properties: { title: { type: "string" }, body: { type: "string" } },
+          required: ["title", "body"],
+        },
+      },
+    };
+    const fabricatedSuccess = {
+      model: "qwen2.5:7b",
+      created_at: "2026-12-07T12:00:00.000Z",
+      message: {
+        role: "assistant",
+        content: "Created issue #21: https://github.com/ForestMars/coffee/issues/21",
+      },
+      done: true,
+    };
+    mocks.chat
+      .mockResolvedValueOnce(fabricatedSuccess)
+      .mockResolvedValueOnce(fabricatedSuccess);
+
+    const response = await new ApiService().sendMessage({
+      provider: "ollama",
+      model: "qwen2.5:7b",
+      messages: [
+        { role: "assistant", content: "Created issue #20 successfully." },
+        {
+          role: "user",
+          content: 'Sorry that one did not go through. Please create another issue with the title "tool chain test" and in the body say what day today is.',
+        },
+      ],
+      tools: [createIssueTool],
+    });
+
+    expect(response.content).toBe(
+      "I did not execute the requested action. No matching MCP write-tool invocation completed, so I cannot confirm that anything changed.",
+    );
+    expect(response.content).not.toContain("#21");
+    expect(mocks.chat).toHaveBeenCalledTimes(2);
+    expect(mocks.chat.mock.calls[1][0].messages[0]).toMatchObject({
+      role: "system",
+      content: expect.stringContaining("did not invoke the requested write tool"),
+    });
+    expect(mocks.callModelTool).not.toHaveBeenCalled();
+  });
+
+  it("retries a prose-only write response and accepts it only after the matching tool completes", async () => {
+    const createIssueTool: OllamaTool = {
+      type: "function",
+      function: {
+        name: "mcp_devo_toolserver_github_create_issue",
+        description: "Create a GitHub issue",
+        parameters: {
+          type: "object",
+          properties: { title: { type: "string" }, body: { type: "string" } },
+          required: ["title", "body"],
+        },
+      },
+    };
+    mocks.chat
+      .mockResolvedValueOnce({
+        model: "qwen2.5:7b",
+        created_at: "2026-12-07T12:00:00.000Z",
+        message: {
+          role: "assistant",
+          content: "Created issue #21, https://github.com/ForestMars/coffee/issues/21",
+        },
+        done: true,
+      })
+      .mockResolvedValueOnce({
+        model: "qwen2.5:7b",
+        created_at: "2026-12-07T12:00:01.000Z",
+        message: {
+          role: "assistant",
+          content: "",
+          tool_calls: [{
+            function: {
+              name: createIssueTool.function.name,
+              arguments: { title: "tool chain test", body: "Today is Monday." },
+            },
+          }],
+        },
+        done: true,
+      })
+      .mockResolvedValueOnce({
+        model: "qwen2.5:7b",
+        created_at: "2026-12-07T12:00:02.000Z",
+        message: {
+          role: "assistant",
+          content: "Created issue #22 successfully.",
+        },
+        done: true,
+      });
+    mocks.callModelTool.mockResolvedValue(
+      JSON.stringify({ number: 22, html_url: "https://github.com/ForestMars/coffee/issues/22" }),
+    );
+
+    const response = await new ApiService().sendMessage({
+      provider: "ollama",
+      model: "qwen2.5:7b",
+      messages: [{
+        role: "user",
+        content: 'Please create another issue with the title "tool chain test".',
+      }],
+      tools: [createIssueTool],
+    });
+
+    expect(mocks.chat).toHaveBeenCalledTimes(3);
+    expect(mocks.callModelTool).toHaveBeenCalledExactlyOnceWith(
+      createIssueTool.function.name,
+      { title: "tool chain test", body: "Today is Monday." },
+      [createIssueTool.function.name],
+    );
+    expect(response.content).toContain("#22");
+    expect(response.content).not.toContain("#21");
+  });
+
   it("does not send a tool catalog when no candidates were selected", async () => {
     mocks.chat.mockResolvedValueOnce({
       model: "qwen2.5:7b",
