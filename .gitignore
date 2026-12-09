@@ -76,3 +76,10 @@ coverage.xml
 # Other
 *.pem
 *.so
+.env
+.auth
+
+
+# Added by cargo
+
+/target
