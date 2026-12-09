@@ -20,28 +20,7 @@ services:
     required_for_modes: ["local_network", "hybrid"]
     optional_for_modes: ["standalone"]
     disabled_for_modes: ["cloud"]
-  # MCP services (independently selectable)
-  mcp_services:
-    # File system operations
-    filesystem:
-      enabled: true
-      port: 9001
-      auto_start: true
-    # Database operations
-    database:
-      enabled: false
-      port: 9002
-      auto_start: false
-    # Web scraping
-    web_scraper:
-      enabled: false
-      port: 9003
-      auto_start: false
-    # Code execution
-    code_runner:
-      enabled: false
-      port: 9004
-      auto_start: false
+  # MCP endpoints are external to Polyglot and configured in config/mcp.json.
 
 # Standalone mode configuration (single device, no network required)
 standalone:
@@ -60,7 +39,6 @@ standalone:
     ollama: "http://localhost:11434"
     llamacpp: "http://localhost:8080"
     openai_compatible: "http://localhost:1234"
-    mcp_server: "http://localhost:9001"
     merge_queue_server: "http://localhost:4001"
 
 # Local network mode configuration (shared across LAN devices)
@@ -117,11 +95,6 @@ health_checks:
   endpoints:
     app: "/health"
     merge_queue_server: "/status"
-    # MCP services use standard health endpoint
-    mcp_filesystem: "/health"
-    mcp_database: "/health"
-    mcp_web_scraper: "/health"
-    mcp_code_runner: "/health"
 
 # Version and compatibility
 version: "0.1.3"

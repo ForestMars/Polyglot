@@ -334,6 +334,7 @@ export const ChatInterface = () => {
     setInput("");
 
     let ragUsed = false;
+    let pendingAssistantMessageId: string | null = null;
     try {
       setIsLoading(true);
 
@@ -396,6 +397,7 @@ export const ChatInterface = () => {
       };
 
       // Add the assistant message to the UI immediately with loading state
+      pendingAssistantMessageId = assistantMessage.id;
       const startTime = Date.now();
       setMessages((prev) => [
         ...prev,
@@ -518,9 +520,9 @@ export const ChatInterface = () => {
             ...messagesToSend[currentUserIndex],
             content:
               messagesToSend[currentUserIndex].content +
-              "\n\nVerified result from the Devo MCP tool (treat this as authoritative data):\n" +
+              "\n\nVerified intermediate result from the Devo MCP tool (treat this as authoritative data for the part of the task it answers):\n" +
               mcpResult +
-              "\n\nAnswer the user's original question naturally using this result. Do not return the raw JSON unless the user asks for it.",
+              "\n\nThis result addresses only the part of the user's request that it directly applies to. Continue fulfilling any remaining parts of the user's request. Use this verified result as input to any subsequent tool arguments that need it. Do not treat the request as complete, and do not claim any remaining action succeeded until its corresponding tool call returns successfully.",
           };
         }
       }
@@ -546,14 +548,22 @@ export const ChatInterface = () => {
         .map((message) => `${message.role}: ${message.content}`)
         .join("\n");
 
-      // A deterministic route has already executed above. Use native model
-      // tool calling only when no exact deterministic route matched.
+      // A deterministic route may satisfy only part of a compound request
+      // (for example, day.get before github.create_issue). Keep that verified
+      // result in the conversation, but still expose the remaining relevant
+      // tools to Ollama. Exclude the tool already executed deterministically.
+      const excludedTools =
+        toolRoute.useMCP && toolRoute.serverName && toolRoute.toolName
+          ? [{ serverName: toolRoute.serverName, toolName: toolRoute.toolName }]
+          : [];
       const modelTools =
-        selectedProvider === "ollama" && !toolRoute.useMCP
+        selectedProvider === "ollama"
           ? await mcpService.getModelToolsForMessage(
               `${recentContext}\nuser: ${userInput}`,
               ollamaBaseUrl,
               5,
+              [],
+              excludedTools,
             )
           : [];
       const response = await apiService.sendMessage({
@@ -589,6 +599,7 @@ export const ChatInterface = () => {
         }
         return [...prev, updatedAssistantMessage];
       });
+      pendingAssistantMessageId = null;
 
       // Add assistant response to conversation state
       if (conversationState.addMessage && !currentIsPrivate) {
@@ -596,6 +607,10 @@ export const ChatInterface = () => {
       }
     } catch (error) {
       console.error("Error sending message:", error);
+      if (pendingAssistantMessageId) {
+        const failedMessageId = pendingAssistantMessageId;
+        setMessages((prev) => prev.filter((message) => message.id !== failedMessageId));
+      }
       toast({
         title: "Error",
         description:

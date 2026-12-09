@@ -50,6 +50,24 @@ vi.mock("@modelcontextprotocol/sdk/client/index.js", () => {
           },
         },
         {
+          name: "github.comment_issue",
+          description: "Add a comment to a GitHub issue",
+          inputSchema: {
+            type: "object",
+            properties: { issue_number: { type: "integer" }, body: { type: "string" } },
+            required: ["issue_number", "body"],
+          },
+        },
+        {
+          name: "github.closes_issue",
+          description: "Close a GitHub issue",
+          inputSchema: {
+            type: "object",
+            properties: { issue_number: { type: "integer" } },
+            required: ["issue_number"],
+          },
+        },
+        {
           name: "foo.bar_read",
           description: "Read the first collision fixture",
           inputSchema: { type: "object", properties: {} },
@@ -187,6 +205,8 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
       "day.get",
       "github.search_issues",
       "github.create_issue",
+      "github.comment_issue",
+      "github.closes_issue",
       "foo.bar_read",
       "foo_bar.read",
       `get_${"x".repeat(50)}_read`,
@@ -275,7 +295,7 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     ]);
   });
 
-  it("exposes only the semantically relevant read-only tool with its native schema", async () => {
+  it("exposes the semantically relevant tool with its native schema", async () => {
     const { mcpService } = await import("@/services/mcpService");
     await mcpService.initialize();
 
@@ -296,7 +316,6 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
         },
       },
     });
-    expect(tools.some((tool) => tool.function.name.includes("create_issue"))).toBe(false);
   });
 
   it("uses deterministic candidates ahead of semantic ranking", async () => {
@@ -402,7 +421,7 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     ]));
   });
 
-  it("uses a narrow read-only fallback for unannotated tools", async () => {
+  it("exposes schema-bearing tools regardless of annotations or mutation-like names", async () => {
     const { mcpService } = await import("@/services/mcpService");
     await mcpService.initialize();
 
@@ -416,15 +435,136 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
       "github.list_and_delete_issues",
     ];
     const tools = await mcpService.getModelToolsForMessage(
-      "Read the dashboard",
+      "Use the selected tools",
+      "http://localhost:11434",
+      10,
+      candidates,
+    );
+    const functionNames = tools.map((tool) => tool.function.name);
+
+    expect(functionNames).toEqual(candidates.map((name) =>
+      `mcp_devo_toolserver_${name.replace(".", "_")}`,
+    ));
+
+    await mcpService.callModelTool(
+      "mcp_devo_toolserver_grafana_generate_report",
+      {},
+      functionNames,
+    );
+    expect(mocks.calls).toContainEqual({
+      server: "localhost:8000",
+      tool: "grafana.generate_report",
+    });
+  });
+
+  it("keeps the local email tool out of automatic model selection until it is separately tested", async () => {
+    mocks.configuredServers = [
+      {
+        name: "devo-toolserver",
+        description: "Devo containerized MCP toolserver",
+        url: "http://localhost:8000/mcp",
+        transport: "streamable-http",
+      },
+      {
+        name: "email-tool",
+        description: "Local email MCP server",
+        url: "http://email.local/mcp",
+        transport: "streamable-http",
+      },
+    ];
+    mocks.serverBehaviors["email.local"] = {
+      tools: [{
+        name: "send_email",
+        description: "Send an email",
+        inputSchema: {
+          type: "object",
+          properties: {
+            to: { type: "string" },
+            subject: { type: "string" },
+            body: { type: "string" },
+          },
+          required: ["to", "subject", "body"],
+        },
+      }],
+    };
+
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    expect(mcpService.getAvailableTools()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "send_email", server: "email-tool" }),
+      ]),
+    );
+
+    const tools = await mcpService.getModelToolsForMessage(
+      "Send an email and create a GitHub issue",
+      "http://localhost:11434",
+      5,
+      ["send_email", "github.create_issue"],
+    );
+
+    expect(tools.map((tool) => tool.function.name)).toEqual([
+      "mcp_devo_toolserver_github_create_issue",
+    ]);
+  });
+
+  it("selects the remaining GitHub write tool after deterministic day routing", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const prompt =
+      'Ok please create another issue with the title "tool chain test" and in the body say what day today is.';
+    const tools = await mcpService.getModelToolsForMessage(
+      prompt,
+      "http://localhost:11434",
+      5,
+      [],
+      [{ serverName: "devo-toolserver", toolName: "day.get" }],
+    );
+    const functionNames = tools.map((tool) => tool.function.name);
+
+    expect(functionNames).toContain("mcp_devo_toolserver_github_create_issue");
+    expect(functionNames).not.toContain("mcp_devo_toolserver_day_get");
+
+    await mcpService.callModelTool(
+      "mcp_devo_toolserver_github_create_issue",
+      { title: "tool chain test", body: "Today is Monday." },
+      functionNames,
+    );
+    expect(mocks.calls).toContainEqual({
+      server: "localhost:8000",
+      tool: "github.create_issue",
+    });
+  });
+
+  it("exposes and dispatches GitHub create, comment, and close operations", async () => {
+    const { mcpService } = await import("@/services/mcpService");
+    await mcpService.initialize();
+
+    const candidates = [
+      "github.create_issue",
+      "github.comment_issue",
+      "github.closes_issue",
+    ];
+    const tools = await mcpService.getModelToolsForMessage(
+      "Create an issue, comment on an issue, and close an issue",
       "http://localhost:11434",
       5,
       candidates,
     );
+    const functionNames = tools.map((tool) => tool.function.name);
 
-    expect(tools.map((tool) => tool.function.name)).toEqual([
-      "mcp_devo_toolserver_grafana_dashboard_read",
-    ]);
+    expect(functionNames).toEqual(candidates.map((name) =>
+      `mcp_devo_toolserver_${name.replace(".", "_")}`,
+    ));
+
+    await Promise.all(functionNames.map((functionName) =>
+      mcpService.callModelTool(functionName, {}, functionNames),
+    ));
+    expect(mocks.calls.map((call) => call.tool)).toEqual(
+      expect.arrayContaining(candidates),
+    );
   });
 
   it("preserves structured issue records instead of returning only the text summary", async () => {
@@ -442,20 +582,6 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
       total: 18,
       issues: [{ number: 42, title: "Restore issue listing", state: "open" }],
     });
-  });
-
-  it("does not expose or automatically execute write-capable tools", async () => {
-    const { mcpService } = await import("@/services/mcpService");
-    await mcpService.initialize();
-
-    await expect(
-      mcpService.callModelTool(
-        "mcp_devo_toolserver_github_create_issue",
-        { title: "Unexpected write" },
-        ["mcp_devo_toolserver_github_create_issue"],
-      ),
-    ).rejects.toThrow("not registered as safe for automatic execution");
-    expect(mocks.clients[0].callTool).not.toHaveBeenCalled();
   });
 
   it("falls back to lexical tool retrieval when the embedding model is unavailable", async () => {
@@ -479,13 +605,12 @@ describe("McpService Streamable HTTP and request-scoped tool selection", () => {
     });
 
     const tools = await mcpService.getModelToolsForMessage(
-      "Search GitHub issues",
+      "Create a GitHub issue",
       "http://localhost:11434",
     );
 
     expect(tools.map((tool) => tool.function.name)).toContain(
-      "mcp_devo_toolserver_github_search_issues",
+      "mcp_devo_toolserver_github_create_issue",
     );
-    expect(tools.some((tool) => tool.function.name.includes("create_issue"))).toBe(false);
   });
 });

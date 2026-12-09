@@ -13,6 +13,84 @@ import { MistralService } from "./providers/mistral";
 import { OvenRouterService } from "./providers/ovenrouter";
 import { mcpService } from "@/services/mcpService";
 
+
+const WRITE_OPERATION_ALIASES: Record<string, string[]> = {
+  create: ["create", "add", "make", "open", "file", "raise", "submit"],
+  update: ["update", "edit", "modify", "change", "set", "rename"],
+  delete: ["delete", "remove"],
+  close: ["close", "resolve"],
+  reopen: ["reopen"],
+  comment: ["comment", "reply"],
+  send: ["send", "email"],
+  post: ["post", "publish"],
+  assign: ["assign"],
+  merge: ["merge"],
+  archive: ["archive"],
+  restore: ["restore"],
+  approve: ["approve"],
+  reject: ["reject"],
+};
+
+const TOOL_VERB_TO_OPERATION = Object.fromEntries(
+  Object.entries(WRITE_OPERATION_ALIASES).flatMap(([operation, aliases]) =>
+    aliases.map((alias) => [alias, operation]),
+  ),
+) as Record<string, string>;
+
+function hasWriteActionRequest(message: string, aliases: string[]): boolean {
+  const action = `(?:${aliases.join("|")})`;
+  const patterns = [
+    new RegExp(`^\\s*(?:please\\s+)?${action}\\b`, "i"),
+    new RegExp(`\\bplease\\s+${action}\\b`, "i"),
+    new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?${action}\\b`, "i"),
+    new RegExp(`\\b(?:i need|i want|i'd like|i would like)\\s+you\\s+to\\s+${action}\\b`, "i"),
+    new RegExp(`\\bgo ahead and\\s+${action}\\b`, "i"),
+  ];
+  return patterns.some((pattern) => pattern.test(message));
+}
+
+function getRequestedWriteOperations(message: string): string[] {
+  return Object.entries(WRITE_OPERATION_ALIASES)
+    .filter(([, aliases]) => hasWriteActionRequest(message, aliases))
+    .map(([operation]) => operation);
+}
+
+function normalizeToolToken(token: string): string {
+  return token.endsWith("s") && token.length > 3 ? token.slice(0, -1) : token;
+}
+
+function getMatchingWriteToolNames(
+  message: string,
+  tools: OllamaTool[],
+  requestedOperations: string[],
+): string[] {
+  const requestTokens = new Set(
+    (message.toLowerCase().match(/[a-z0-9]+/g) ?? []).map(normalizeToolToken),
+  );
+
+  return tools
+    .filter((tool) => {
+      const nameTokens = tool.function.name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      const operationIndex = nameTokens.findIndex((token) => TOOL_VERB_TO_OPERATION[token]);
+      if (operationIndex < 0) return false;
+
+      const operation = TOOL_VERB_TO_OPERATION[nameTokens[operationIndex]];
+      if (!requestedOperations.includes(operation)) return false;
+
+      const resourceTokens = nameTokens
+        .slice(operationIndex + 1)
+        .filter((token) => token !== "tool" && token !== "tools" && !/^v\d+$/.test(token))
+        .map(normalizeToolToken);
+
+      return resourceTokens.length > 0 &&
+        resourceTokens.some((token) => requestTokens.has(token));
+    })
+    .map((tool) => tool.function.name);
+}
+
+const UNVERIFIED_WRITE_RESPONSE =
+  "I did not execute the requested action. No matching MCP write-tool invocation completed, so I cannot confirm that anything changed.";
+
 export interface ChatRequest {
   provider: string;
   model: string;
@@ -153,16 +231,123 @@ export class ApiService {
         role: message.role,
         content: message.content,
       }));
-      const allowedFunctionNames = tools.map((tool) => tool.function.name);
+      const hasVerifiedMcpResult = conversation.some(
+        (message) =>
+          message.role === "user" &&
+          (message.content.includes("Verified result from the Devo MCP tool") ||
+            message.content.includes("Verified intermediate result from the Devo MCP tool")),
+      );
+      const mcpInstructions = tools.length > 0
+        ? "MCP execution instructions: Use an available tool when the user asks you to perform an operation it supports. When a request requires multiple operations, invoke the necessary tools in sequence and use verified results from earlier calls as inputs to later calls. If a required tool is not available, say that you did not execute that operation. Never claim or imply that an operation succeeded unless the corresponding tool call returned a successful result. Tool results are authoritative. If a tool call fails, report that failure; do not describe the requested operation as completed."
+        : hasVerifiedMcpResult
+          ? "MCP execution instructions: A verified MCP tool result is included in the latest user message. Treat it as authoritative and do not claim operations beyond those it confirms."
+          : "MCP execution instructions: No MCP tools were available for this turn. You may answer general questions, but do not claim to have created, updated, commented on, closed, sent, or otherwise changed any external resource. State clearly that no external operation was executed.";
+      conversation.unshift({ role: "system", content: mcpInstructions });
+      const allowedFunctionNames = new Set(tools.map((tool) => tool.function.name));
+      const latestUserMessage = [...messages].reverse().find((message) => message.role === "user")?.content ?? "";
+      const requestedWriteOperations = getRequestedWriteOperations(latestUserMessage);
+      const requiredWriteToolNames = getMatchingWriteToolNames(
+        latestUserMessage,
+        tools,
+        requestedWriteOperations,
+      );
+      const completedToolNames = new Set<string>();
+      let availableTools = [...tools];
+      let writeToolRetryUsed = false;
       const maxToolRounds = 5;
       const startedAt = Date.now();
       let response: OllamaResponse | undefined;
+
+      // A deterministic route (for example day.get) may already have
+      // satisfied one part of a compound request. When exactly one matching
+      // write tool remains, do not ask the model to decide whether to call it.
+      // Use Ollama's schema-constrained output to obtain its arguments, then
+      // dispatch the MCP operation here.
+      if (hasVerifiedMcpResult && requiredWriteToolNames.length === 1) {
+        const functionName = requiredWriteToolNames[0];
+        const requiredTool = tools.find((tool) => tool.function.name === functionName);
+        if (!requiredTool) {
+          throw new Error(`Required follow-on MCP tool "${functionName}" is not available`);
+        }
+
+        console.log(
+          "[handleOllamaRequest] Preparing required follow-on MCP tool arguments",
+          { functionName },
+        );
+        const argumentResponse = await ollamaService.chat({
+          model,
+          messages: [
+            {
+              role: "system",
+              content:
+                `Prepare the arguments for the required next operation using the user's request and verified intermediate tool results. The operation "${functionName}" is required to complete the request. Return only a JSON object matching the supplied schema. Do not decide whether to perform the operation, do not answer the user, and do not invent external results. Use verified intermediate values for any requested fields.`,
+            },
+            { role: "user", content: latestUserMessage },
+          ],
+          format: requiredTool.function.parameters,
+          stream: false,
+          options: { temperature: 0 },
+        });
+
+        let parsedArguments: unknown;
+        try {
+          parsedArguments = JSON.parse(argumentResponse.message.content ?? "");
+        } catch {
+          throw new Error(
+            `Model did not return valid JSON arguments for required MCP tool "${functionName}"`,
+          );
+        }
+        if (
+          typeof parsedArguments !== "object" ||
+          parsedArguments === null ||
+          Array.isArray(parsedArguments)
+        ) {
+          throw new Error(
+            `Model returned invalid arguments for required MCP tool "${functionName}"`,
+          );
+        }
+
+        const argumentsValue = parsedArguments as Record<string, unknown>;
+        const resultText = await mcpService.callModelTool(
+          functionName,
+          argumentsValue,
+          [...allowedFunctionNames],
+        );
+        completedToolNames.add(functionName);
+        allowedFunctionNames.delete(functionName);
+        availableTools = availableTools.filter(
+          (tool) => tool.function.name !== functionName,
+        );
+
+        conversation.push({
+          role: "assistant",
+          content: "",
+          tool_calls: [{
+            function: { name: functionName, arguments: argumentsValue },
+          }],
+        });
+        conversation.push({
+          role: "tool",
+          tool_name: functionName,
+          content: resultText,
+        });
+        conversation.unshift({
+          role: "system",
+          content:
+            `Execution record: the required operation "${functionName}" has now run and returned successfully. Its tool result is authoritative. Do not claim a different or additional external operation has completed unless its own tool call returns successfully. Summarize the completed request using the verified tool results.`,
+        });
+
+        console.log(
+          "[handleOllamaRequest] Required follow-on MCP tool completed",
+          { functionName },
+        );
+      }
 
       for (let round = 0; round <= maxToolRounds; round += 1) {
         const request: OllamaRequest = {
           model,
           messages: conversation,
-          ...(tools.length > 0 && round < maxToolRounds ? { tools } : {}),
+          ...(availableTools.length > 0 && round < maxToolRounds ? { tools: availableTools } : {}),
           stream: false,
           options: { temperature: 0.7, top_p: 0.9 },
         };
@@ -171,6 +356,48 @@ export class ApiService {
         const toolCalls = response.message.tool_calls ?? [];
 
         if (toolCalls.length === 0) {
+          const missingWriteTools = requiredWriteToolNames.filter(
+            (functionName) => !completedToolNames.has(functionName),
+          );
+          const writeRequestUnverified = requestedWriteOperations.length > 0 &&
+            (requiredWriteToolNames.length === 0 || missingWriteTools.length > 0);
+
+          if (writeRequestUnverified) {
+            if (!writeToolRetryUsed && tools.length > 0 && round < maxToolRounds) {
+              writeToolRetryUsed = true;
+              console.warn(
+                "[handleOllamaRequest] Explicit write request returned without a matching tool call; retrying once",
+                {
+                  requestedWriteOperations,
+                  requiredWriteToolNames,
+                  completedToolNames: [...completedToolNames],
+                },
+              );
+              conversation.unshift({
+                role: "system",
+                content:
+                  "Execution guard: Your previous response did not invoke the requested write tool, so the requested action has not been confirmed. Do not repeat or rely on any claimed issue number, URL, or success message from conversation history. Invoke the matching write tool now. A tool being present in the catalog is not evidence that it ran. If no matching tool applies, state that the action was not executed.",
+              });
+              continue;
+            }
+
+            console.error(
+              "[handleOllamaRequest] Refusing an unverified write response",
+              {
+                requestedWriteOperations,
+                requiredWriteToolNames,
+                completedToolNames: [...completedToolNames],
+              },
+            );
+            return {
+              content: UNVERIFIED_WRITE_RESPONSE,
+              provider: "ollama",
+              model: response.model,
+              timestamp: new Date(response.created_at),
+              responseTime: Date.now() - startedAt,
+            };
+          }
+
           return {
             content: response.message.content ?? "",
             provider: "ollama",
@@ -195,25 +422,26 @@ export class ApiService {
         for (const toolCall of toolCalls) {
           const functionName = toolCall.function?.name;
           const args = toolCall.function?.arguments;
-          let resultText: string;
 
-          try {
-            if (!functionName || !args || typeof args !== "object" || Array.isArray(args)) {
-              throw new Error("Model returned an invalid tool call");
-            }
-            resultText = await mcpService.callModelTool(
-              functionName,
-              args,
-              allowedFunctionNames,
-            );
-          } catch (error) {
-            resultText = `Tool execution failed: ${error instanceof Error ? error.message : String(error)}`;
-            console.error("[handleOllamaRequest] MCP tool execution failed:", error);
+          if (!functionName || !args || typeof args !== "object" || Array.isArray(args)) {
+            throw new Error("Model returned an invalid MCP tool call");
           }
+
+          // A failed invocation aborts synthesis. Passing an error string back
+          // to the model can still produce a fabricated success claim.
+          if (!allowedFunctionNames.has(functionName)) {
+            throw new Error(`Tool "${functionName}" is not available for this request or has already executed`);
+          }
+          const resultText = await mcpService.callModelTool(
+            functionName,
+            args,
+            [...allowedFunctionNames],
+          );
+          completedToolNames.add(functionName);
 
           conversation.push({
             role: "tool",
-            tool_name: functionName || "unknown",
+            tool_name: functionName,
             content: resultText,
           });
         }

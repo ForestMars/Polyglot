@@ -25,6 +25,8 @@ export interface OllamaRequest {
   model: string;
   messages: OllamaMessage[];
   tools?: OllamaTool[];
+  /** JSON mode or a JSON Schema for constrained structured output. */
+  format?: "json" | Record<string, unknown>;
   stream?: boolean;
   options?: {
     temperature?: number;
